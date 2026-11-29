@@ -116,3 +116,28 @@ Optional breakpoint before one of the first three CALLs: use ordinary set items,
 Read four live pointer slots above (PD base plus RVA) after representative damage/property descriptions; zero in lazy slot means not initialized. Record resolved targets. No debugger writes or security-cookie bypass.
 
 **Disposition:** Native writer paths are statically identified; maximum line lengths and live hook identity still need qualification. Coordinated capacity-aware handling of native delegates, BH scratch mismatch, and aggregate callbacks is required. No binary or BH source patch applied.
+
+
+## Runtime capture — 2026-11-29
+
+User supplied eight x32dbg screenshots of the initialized game (19:09:55–19:11:06 local). The observed module bases are D2Client 0x6FAB0000 and ProjectDiablo 0x10000000. All four rel32 targets were independently recomputed from the captured bytes.
+
+| CALL RVA (D2Client) | Live VA | Live bytes | Decoded target |
+|---|---|---|---|
+| +0x55F9B | 0x6FB05F9B | E8 C0 ED 89 A0 | 0x103A4D60 (PD+0x3A4D60) |
+| +0x56037 | 0x6FB06037 | E8 24 ED 89 A0 | 0x103A4D60 (PD+0x3A4D60) |
+| +0x56097 | 0x6FB06097 | E8 C4 EC 89 A0 | 0x103A4D60 (PD+0x3A4D60) |
+| +0x560FB | 0x6FB060FB | E8 20 FA FF FF | 0x6FB05B20 (D2Client+0x55B20) |
+
+All four installed targets agree with predictions. This is live instruction inspection, not execution tracing of all four paths.
+
+| ProjectDiablo pointer RVA | Captured value | Interpretation |
+|---|---|---|
+| +0x5E0974 | 0x6FB04280 | D2Client+0x54280, matches damage delegate prediction |
+| +0x5E09B4 | 0x6FB04E10 | D2Client+0x54E10, matches property delegate prediction |
+| +0x5EAC28 | 0x00000000 | Special-property delegate not initialized at capture |
+| +0x5EA26C | 0x00000000 | Special aggregate delegate not initialized at capture |
+
+Reinspection of baseline confirms explicit lazy resolution at PD+0x31EF60 and +0x31EF90: compare cached pointer against zero, call resolver if zero, store EAX at +0x31EF7D / +0x31EFAD, then jump indirectly through cached slot at +0x31EF83 / +0x31EFB3. Zero at capture is not a hook failure; it also does not establish a resolved target. Static candidate targets remain D2Client+0x54880 and +0x54780 respectively. The first special path is selected if the query called at PD+0x2B47E8 returns 0xB; the second at +0x2B493F is guarded by [EBP+0x18] != 0, a nonzero result from the +0x309C60 call with selector 0x39, and zero result from +0x307F70 with selector 0x7A. Semantic trigger not yet established; no forced branch/register edits.
+
+Remaining runtime evidence: actual destination pointer/capacity on executed forwarding calls (static traced owner size 512 WCHAR), lazy delegate targets if naturally exercised. Do not require another crash or force special branches. The special/native paths must be included in patch coverage even if rare. Worst-case line lengths and full downstream consumer coverage remain unresolved. No native or BH source modifications made during this capture.
