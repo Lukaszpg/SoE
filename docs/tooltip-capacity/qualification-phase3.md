@@ -81,3 +81,38 @@ Record the actual CALL target/bytes for each. Expected from patch records: Proje
 To qualify native delegated writers, after representative stat descriptions have been displayed, evaluate dword(ProjectDiablo.dll+5E09B4), dword(ProjectDiablo.dll+5E0974), dword(ProjectDiablo.dll+5EAC28), dword(ProjectDiablo.dll+5EA26C). Zero means not resolved yet, not absence of writer. Record module+RVA for nonzero targets. These are pointer slots, not code breakpoints. Confirm actual live module mapping before disassembling.
 
 Remaining: live hook integrity and delegated native writes; size-aware BH scratch/aggregate contracts (static defects identified, no fix); coordinated original-path implementation and runtime tests. Do not enlarge native constants until these boundaries are handled. No DLL or BH code changed in phase 3.
+
+
+## Phase 3 continuation — native delegate resolution (static)
+
+Reopened actual State12/MultiAura and D2Client files; SHA-256 matches the baseline above. Reran both byte manifests: 34/34 and 31/31, including all three CLIENT rows. No binary changed.
+
+1.13c candidate native targets are established from first entries of the version-specific resolver tables. Verify the version index and actual resolved pointers live.
+
+| ProjectDiablo wrapper VA | Resolver table VA | First entry / D2Client RVA | Live pointer slot VA |
+|---|---|---|---|
+| 0x1031EF60 | 0x1049AFA0 | 0x54880 | 0x105EA26C |
+| 0x1031EF90 | 0x1049B5E0 | 0x54780 | 0x105EAC28 |
+| 0x103A4D40 | 0x104A8F7C | 0x54280 | 0x105E0974 |
+| 0x103A2DB0 | 0x104A8E84 | 0x54E10 | 0x105E09B4 |
+
+Resolver evidence: 0x1031EF6F and 0x1031EF9F load indexed table entries. Damage pointer initialized at 0x102135E7 via 0x1031EFC0 (table lookup 0x1031F054); native property pointer at 0x10213CC7 via 0x10324FD0 (table lookup 0x10325064).
+
+Native D2Client disassembly (preferred base 0x6FAB0000):
+- +0x54280: damage writer; 256-WCHAR local scratch initialized +0x54291/+0x54295 and cleared +0x542B0/+0x542B9. Formatting calls pass 0x100. At +0x54651/+0x54654/+0x54658 appends scratch to external aggregate pointer from [EBP+0xC] without an aggregate capacity argument.
+- +0x54E10: stat formatter uses ESI as output, zeroes it at +0x54E1C; separate 256-WCHAR local scratch +0x54F8B/+0x54F8F. Calls +0x54FD2 and +0x54FDC copy/append into scratch without explicit size; +0x54FF3/+0x54FF7 prepare output copy.
+- +0x54780: special property writer, internal 128-WCHAR scratch at +0x5478A/+0x5478E; repeated unbounded appends +0x54820, +0x5482A, +0x54834, +0x5483E, +0x54850, +0x54858; appends to external output at +0x54865.
+- +0x54880: early-return aggregate writer; two internal 128-WCHAR buffers initialized at +0x54890/+0x54897 and +0x548AE/+0x548B2; appends generated text to external destination at +0x54A65. Outside eight ordinary PD append sites.
+- Separate native +0x55B20 has two 128-WCHAR scratch buffers (+0x55B30/+0x55B34, +0x55B4E/+0x55B55). Original +0x560FB call is not one of the three registered forwarding calls; inspect live separately.
+
+512-WCHAR owning allocations independently verified: loops +0x92ADE..+0x92AFC and +0x92AFE..+0x92B1C use 2-byte stride, 0x200 iterations. Static sizes agree with nominal capacity.
+
+### Runtime checks — no crash required
+
+Pause initialized game. Inspect D2Client+0x55F9B, +0x56037, +0x56097, +0x560FB. Record actual CALL target module+RVA and bytes. First three expected PD+0x3A4D60; fourth originally D2Client+0x55B20. Inspection does not require paths to execute.
+
+Optional breakpoint before one of the first three CALLs: use ordinary set items, not crashing item; evaluate dword(esp+4) destination, dword(esp+8) capacity (expected 0x200). At forwarding thunk entry use dword(esp+8) and dword(esp+0xC). Non-hit is not evidence of an invalid hook.
+
+Read four live pointer slots above (PD base plus RVA) after representative damage/property descriptions; zero in lazy slot means not initialized. Record resolved targets. No debugger writes or security-cookie bypass.
+
+**Disposition:** Native writer paths are statically identified; maximum line lengths and live hook identity still need qualification. Coordinated capacity-aware handling of native delegates, BH scratch mismatch, and aggregate callbacks is required. No binary or BH source patch applied.
