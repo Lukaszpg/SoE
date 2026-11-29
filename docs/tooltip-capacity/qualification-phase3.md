@@ -1,0 +1,83 @@
+# Phase 3 — Latest build revalidation and scratch / callback qualification
+
+Date: 2026-11-29. **Read-only analysis; no implementation.**
+
+## Baseline revalidation
+
+Newest available Library build selected: `ProjectDiablo_State12_MultiAura_20261129.dll` (5,294,080 bytes; SHA-256 `d81f13c317ab64bd7c9c20346d29adf3363cda65326b1be933d1fc7695ccceb1`). This identifies the analysis baseline, not a claim that the user's installed DLL matches it. Latest available D2Client(1).dll and BH(1).dll are byte-identical by SHA-256 to the prior audit inputs (see Phase 2).
+
+Read-only PE section/RVA mapping validated all 34 Phase 1 manifest rows and all 31 Phase 2 manifest rows (28 ProjectDiablo and three D2Client), 65/65 successful, zero mismatches; some sites overlap. Compared old/new complete or inspected ranges below: zero differing bytes, end-exclusive VA ranges:
+- 0x102B43C0–0x102B4596
+- 0x102B4750–0x102B4BBD
+- 0x103A4D60–0x103A4D90
+- 0x102C4970–0x102C4A20
+- 0x10323830–0x10323850
+- 0x102EE7A0–0x102EF000
+
+The earlier tooltip addresses remain applicable in this baseline. The old verifier is intentionally hash-specific; the new DLL has a different SHA-256 despite matching site bytes. This is not a blanket verification of all new patches or live hooks.
+
+## New independent BH issue: false 256-WCHAR destination claim
+
+Branch source `BH/Modules/Item/Item.cpp` (PR #1, head 58dfa72cfbcf3c1fd62f544522c32a08183aa0e8): BHOnDamagePropertyBuild declares wchar_t newDesc[128], passes it to BHOnPropertyBuild(newDesc,nStat,pItem,0). BHOnPropertyBuild uses 128-based remaining-space calculations for ordinary annotations but fake-compendium range reconstruction uses wchar_t szTemp[256] and wcscpy_s(wOut,256,szTemp). The actual destination may be only 128. A resulting string longer than 127 WCHARs can overrun newDesc. This is a statically identified contract defect, not a newly reproduced crash.
+
+The original uploaded BH binary (preferred base 0x10000000) confirms:
+- +0x99920: damage callback entry; frame 0x114 at +0x99923.
+- +0x99CBB: lea eax,[ebp-0x104]; 0x100-byte region up to saved cookie [ebp-4].
+- +0x99CC3: call +0x99D20 (property callback) with this local buffer.
+- +0x9AF39: push 0x100; +0x9AF42: call copy routine (same path as source).
+- +0x99CD5 and +0x99CE5: push 0x400 before original aggregate wcscat_s calls; these assume 1024 WCHARs regardless of real caller allocation.
+The original BH binary is not a build of the preparatory PR; the branch changes aggregate appends but retains the false hard-coded size assumptions.
+
+Required design: explicit actual capacity in internal property formatting, including BH-local newDesc; preserve exported ABI or provide negotiated capacity-aware exports and update all native call sites together. Build range strings in owned storage, verify complete length including NUL/color sequences, and handle insufficient capacity explicitly. Check secure-CRT return values; avoid empty-string indexing in damage formatting. Do not just replace all 128/256/1024 constants with a shared larger number.
+
+## ProjectDiablo scratch and aggregate paths (latest baseline)
+
+Normalize ESP to stable post-initialization value S after 0x102B47E1. Scratch A [S+0x20E0], scratch B [S+0x22E0], each 0x200 bytes (256 WCHARs). The frame cookie is at [S+0x24E4], with saved-register adjustment; do not watch a stale absolute stack address.
+
+| VA | Operation | Actual destination / status |
+|---|---|---|
+| 0x102B47A3 | memset | scratch A, 0x200 bytes |
+| 0x102B47B7 | memset | scratch B, 0x200 bytes |
+| 0x102B493F | call 0x1031EF90 | scratch B; resolve delegate and qualify writes |
+| 0x102B4A02 | call 0x102C49A0 | BH damage-property callback; aggregate ESI, not scratch A |
+| 0x102B4A11 | call 0x103A4D40 | non-BH damage delegate; aggregate pointer forwarded, runtime target [0x105E0974] |
+| 0x102B4A3B | call 0x102EE7A0 | six stack arguments, second is scratch A |
+| 0x102B4A50 | call 0x102C49E0 | BH property callback; ECX is scratch A, EDX stat, stack item/param |
+| 0x102B4A8F | call 0x10323830 | unbounded strcat onto scratch A; separate check needed |
+| 0x102B4ACA | call 0x10323830 | confirmed overflowing aggregate append |
+| 0x102B47FE | call 0x1031EF60 | special early-return aggregate output path; qualify delegate |
+
+0x102EE7A0 explicitly pushes 0x100 at 0x102EE7F2 and 0x102EE874 in two custom branches before calling 0x10323860. Its fallback at 0x102EE8A5 calls 0x103A2DB0; this wrapper sets ESI to the output pointer and calls runtime-resolved [0x105E09B4]. The delegate is not qualified by static inspection of the wrapper alone. Likewise the special scratch delegate 0x1031EF90 uses [0x105EAC28], the early-return delegate 0x1031EF60 uses [0x105EA26C]. Resolve these live or by exact registration tracing before declaring all writes bounded.
+
+**Correction to earlier scope:** Eight aggregate strcat sites are not the complete set of aggregate writers. BH/native damage formatting and the special early-return writer must also enforce actual remaining capacity. A nominal 1024 WCHAR BH append limit is unsafe for the known 512 WCHAR direct formatter callers; it is not a true pointer contract.
+
+## D2Client static cross-module argument / owning allocation trace
+
+All three original CALLs target D2Client+0x55B20; PD patch records still nominate 0x103A4D60. At the CALL opcode before execution:
+- [ESP] item
+- [ESP+4] output WCHAR pointer
+- [ESP+8] capacity in WCHARs
+- [ESP+0xC] flags, then three more stack args.
+The seven stack arguments plus ECX are forwarded by PD+0x3A4D60. After entering that thunk, [ESP+8] is output and [ESP+0xC] capacity (return address shifts offsets); at PD+0x2B4750 *after its EBP prologue*, [EBP+0x10] output, [EBP+0x14] capacity.
+
+All known direct original callers of D2Client+0x55F10 and +0x55FB0 lead to one enclosing tooltip function. Verified:
+| Patched CALL RVA | Original helper | Owning helper CALL | Owner capacity | Owner buffer at stable ESP |
+|---|---|---|---:|---|
+| +0x55F9B | +0x55F10 | +0x93102 | 512 | +0x2BA0 |
+| +0x56037 | +0x55FB0 | +0x930D5 | 512 | +0x2FA0 |
+| +0x56097 | +0x55FB0 | +0x930D5 | 512 | +0x2FA0 |
+
+Capacity pushes at D2Client+0x930BE and +0x930F5; initialization loops beginning +0x92ADE and +0x92AFE each initialize 0x200 WCHARs (0x400 bytes), adjacent buffers exactly 0x400 bytes apart. Both are consumed in final tooltip assembly: +0x9320D/+0x93214 and +0x9323E/+0x93245 call helper +0xBF5F0 and then +0x93222/+0x93253 indirectly append into owner [ESP+0x348]. These are original disk paths, not live qualification; other runtime hooks can redirect caller/callee paths. Do not confuse them with +0x560FB, a separate native intermediate call passing 0x400 WCHARs.
+
+## Runtime qualification to perform next
+
+Start exact installed build in x32dbg and enter a game (hooks registered). Inspect these CPU addresses (module-relative):
+- D2Client.dll+55F9B
+- D2Client.dll+56037
+- D2Client.dll+56097
+
+Record the actual CALL target/bytes for each. Expected from patch records: ProjectDiablo.dll+3A4D60; do not assume until seen. At a breakpoint on each opcode, record dword(esp+4), dword(esp+8), and the first seven stack DWORDs, plus caller/return chain. Expected capacity 0x200 in traced native paths. Use normal set-item tooltip paths, including equipped partial/full set and set comparison/compendium if available; exact triggers not yet qualified, and ordinary unique hover may not hit them. A non-hit is not proof of no caller.
+
+To qualify native delegated writers, after representative stat descriptions have been displayed, evaluate dword(ProjectDiablo.dll+5E09B4), dword(ProjectDiablo.dll+5E0974), dword(ProjectDiablo.dll+5EAC28), dword(ProjectDiablo.dll+5EA26C). Zero means not resolved yet, not absence of writer. Record module+RVA for nonzero targets. These are pointer slots, not code breakpoints. Confirm actual live module mapping before disassembling.
+
+Remaining: live hook integrity and delegated native writes; size-aware BH scratch/aggregate contracts (static defects identified, no fix); coordinated original-path implementation and runtime tests. Do not enlarge native constants until these boundaries are handled. No DLL or BH code changed in phase 3.
