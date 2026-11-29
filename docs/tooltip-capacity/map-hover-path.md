@@ -52,3 +52,16 @@ Suggested coordinated design (sizes are a proposal, not applied):
 - No patch in this qualification step. A single constant change would move corruption into the next stack buffer. A crash-only guard keeping the old 1023-character render limit would be a distinct temporary mitigation, not full longer-tooltip support.
 
 Runtime test of the coordinated patch: use original problematic map (not a set item); ordinary map/rare/unique hover as regressions, with BH ranges both enabled and disabled. Inspect resulting text length and rendering; keep all /GS checks. The runtime capture proves the caller but does not prove exclusive map ownership, full rendering, or absence of every downstream hazard.
+
+
+## Deployment contract — user requirement (2026-11-29)
+
+All native changes for this fix must be delivered through the latest SoE **ProjectDiablo.dll**, including the changes to the D2Client and D2Win native tooltip functions. Leave the distributed D2Client.dll and D2Win.dll files unmodified on disk.
+
+- Apply cross-module changes at runtime from ProjectDiablo's existing initialization/patch infrastructure, after the corresponding target module is loaded and before tooltip use. Resolve addresses by live module base + qualified RVA; check expected live instruction bytes, accounting for existing PD2 patches, before applying any modifications.
+- Include the expanded D2Win popup storage in ProjectDiablo-owned writable memory (or another appropriately owned, process-lifetime runtime allocation); update the original D2Win references and capacity/initialization logic in memory. Preserve existing metadata, original rendering functions and ASLR/relocation correctness.
+- Verify every required site and allocation before committing the coordinated changes. If a prerequisite fails, do not enable the expanded producer against the old smaller consumers; avoid partial installation. Restore page protections and ensure instruction-cache coherency for modified executable pages. No external loader or replacement renderer is required.
+- Keep the State12/MultiAura and all other existing SoE modifications intact. Revalidate against the actual current ProjectDiablo build before implementation.
+- **BH is separate:** change the open-source BH fork via PR #1 and compile BH.dll normally. Do not embed BH binary patches in ProjectDiablo. Coordinate its source-level capacity contracts with the native runtime changes and do not assume a larger buffer merely because the producer changed.
+
+Deliverables: patched ProjectDiablo.dll plus independently maintained BH source/compiled BH.dll when needed. No replacement D2Client.dll or D2Win.dll. This is an implementation requirement, not evidence that runtime patching has already been implemented or tested.
