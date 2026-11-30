@@ -224,7 +224,7 @@ StatsDisplay::~StatsDisplay()
 
 void StatsDisplay::LoadConfig()
 {
-	int height = 342 + 8 * 7 + 16 * 10;
+	int height = 342 + 8 * 7 + 16 * 11; // Includes the SoE Spirit row.
 	customStats.clear();
 
 	for (map<string, string>::iterator it = App.screen.additionalStats.values.begin(); it != App.screen.additionalStats.values.end(); it++)
@@ -381,6 +381,16 @@ void StatsDisplay::OnDraw()
 
 
 		y += 8;
+
+		// Spirit is an integer resource shared by the player and hireling displays.
+		Texthook::Draw(column1,
+			(y += 16),
+			None,
+			6,
+			Gold,
+			L"Spirit:ÿc0 %d / %d",
+			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_SPIRIT, 0)),
+			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAXSPIRIT, 0)));
 
 		BnetData* pData = (*p_D2LAUNCH_BnData);
 		int       xPacMultiplier = pData->nCharFlags & PLAYER_TYPE_EXPANSION ? 2 : 1;
