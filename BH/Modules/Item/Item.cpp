@@ -1521,11 +1521,10 @@ static bool AppendItemAnnotation(wchar_t* destination, size_t capacity,
 #ifdef __cplusplus
 extern "C" {
 #endif
-__declspec(dllexport) void __stdcall BHOnPropertiesSized(wchar_t* wTxt, unsigned int capacity)
+__declspec(dllexport) void __stdcall BHOnPropertiesForItemSized(wchar_t* wTxt, unsigned int capacity, UnitAny* pItem)
 {
     if (!capacity || BoundedItemTextLength(wTxt, capacity) == capacity)
         return;
-	UnitAny* pItem = *p_D2CLIENT_SelectedInvItem;
 	UnitItemInfo uInfo;
 	if (!pItem || pItem->dwType != UNIT_ITEM || !pItem->pItemData || CreateUnitItemInfo(&uInfo, pItem)) {
 		return; // unknown item code
@@ -1561,7 +1560,7 @@ __declspec(dllexport) void __stdcall BHOnPropertiesSized(wchar_t* wTxt, unsigned
 		}
 		else
 		{
-			if (previousFlags != pItem->dwFlags)
+			if (previousFlags != pItem->pItemData->dwFlags)
 			{
 				previousFlags = uInfo.item->pItemData->dwFlags;
 				item_desc_cache.Clear(&uInfo);
@@ -1578,8 +1577,8 @@ __declspec(dllexport) void __stdcall BHOnPropertiesSized(wchar_t* wTxt, unsigned
 			}
 			wstring wItemName = AnsiToWide(GetItemName(pItem));
 			int maxTextLimit = static_cast<int>(capacity - 1);
-			maxTextLimit -= wItemName.length() + 3; // color code added later
-			maxTextLimit -= BoundedItemTextLength(wTxt, capacity) + 3; // color code added later
+			maxTextLimit -= static_cast<int>(wItemName.length()) + 3; // color code added later
+			maxTextLimit -= static_cast<int>(BoundedItemTextLength(wTxt, capacity)) + 3; // color code added later
 
 			bool isEthereal = (pItem->pItemData->dwFlags & ITEM_ETHEREAL) > 0;
 			bool hasSockets = (pItem->pItemData->dwFlags & ITEM_HASSOCKETS) > 0;
@@ -2128,6 +2127,11 @@ __declspec(dllexport) void __stdcall BHOnPropertiesSized(wchar_t* wTxt, unsigned
 	}
 }
 
+__declspec(dllexport) void __stdcall BHOnPropertiesSized(wchar_t* wTxt, unsigned int capacity)
+{
+    BHOnPropertiesForItemSized(wTxt, capacity, *p_D2CLIENT_SelectedInvItem);
+}
+
 __declspec(dllexport) void __stdcall BHOnProperties(wchar_t* wTxt)
 {
     BHOnPropertiesSized(wTxt, ITEM_TOOLTIP_BUFFER_CAPACITY);
@@ -2266,11 +2270,15 @@ __declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuildSized(UnitAny* pItem
     while (length && newDesc[length - 1] == L'\n')
         newDesc[--length] = L'\0';
 
+    std::wstring baseLine = newDesc;
+    baseLine += L"\n";
     BHOnPropertyBuildSized(newDesc, nStat, pItem, 0, _countof(newDesc));
-	// Beside this add-on the function is almost 1:1 copy of Blizzard's one -->
-	std::wstring propertyLine = newDesc;
-	propertyLine += L"\n";
-	AppendItemTextIfFits(wOut, capacity, propertyLine.c_str());
+    std::wstring propertyLine = newDesc;
+    propertyLine += L"\n";
+    // Prefer the full annotated line, but do not lose the native damage
+    // value merely because the optional BH annotation consumes extra space.
+    if (!AppendItemTextIfFits(wOut, capacity, propertyLine.c_str()))
+        AppendItemTextIfFits(wOut, capacity, baseLine.c_str());
 
 	return TRUE;
 }
@@ -2292,7 +2300,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuildSized(wchar_t* wOut, int n
 		size_t leftSpace = capacity - aLen;
 		if (leftSpace) {
 			AppendItemAnnotation(wOut, capacity,
-				L"%s\*%s",
+				L"%s*%s",
 				GetColorCode(TextColor::Gold).c_str(),
 				GetColorCode(TextColor::Blue).c_str());
 		}
@@ -2306,7 +2314,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuildSized(wchar_t* wOut, int n
 		size_t leftSpace = capacity - aLen;
 		if (leftSpace) {
 			AppendItemAnnotation(wOut, capacity,
-				L"%s\*%s",
+				L"%s*%s",
 				GetColorCode(TextColor::Red).c_str(),
 				GetColorCode(TextColor::Blue).c_str());
 		}
