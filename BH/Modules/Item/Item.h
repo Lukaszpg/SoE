@@ -102,6 +102,10 @@ extern "C" {
 __declspec(dllexport) void __stdcall BHOnProperties(wchar_t* wTxt);
 __declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuild(UnitAny* pItem, DamageStats* pDmgStats, int nStat, wchar_t* wOut);
 __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam);
+// Size-aware opt-in ABI; legacy exports remain unchanged for existing loaders.
+__declspec(dllexport) void __stdcall BHOnPropertiesSized(wchar_t* wTxt, unsigned int capacity);
+__declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuildSized(UnitAny* pItem, DamageStats* pDmgStats, int nStat, wchar_t* wOut, unsigned int capacity);
+__declspec(dllexport) void __stdcall BHOnPropertyBuildSized(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam, unsigned int capacity);
 #ifdef __cplusplus
 }
 #endif
