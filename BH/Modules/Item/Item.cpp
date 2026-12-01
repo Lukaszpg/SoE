@@ -1485,14 +1485,48 @@ bool ShouldShowIlvl(UnitItemInfo* uInfo)
 static UnitAny* lastItem;
 static DWORD previousFlags;
 
+// Capacities are WCHAR counts including the NUL; never infer an allocation
+// size from its current string length or the size of an unrelated tooltip.
+static size_t BoundedItemTextLength(const wchar_t* text, size_t capacity)
+{
+    if (!text) return capacity;
+    size_t used = 0;
+    while (used < capacity && text[used] != L'\0') ++used;
+    return used;
+}
+
+static bool AppendItemTextIfFits(wchar_t* destination, size_t capacity, const wchar_t* text)
+{
+    if (!destination || !text || capacity == 0) return false;
+    const size_t used = BoundedItemTextLength(destination, capacity);
+    if (used == capacity) return false;
+    const size_t remaining = capacity - used;
+    const size_t added = BoundedItemTextLength(text, remaining);
+    if (added == remaining) return false;
+    memcpy(destination + used, text, (added + 1) * sizeof(wchar_t));
+    return true;
+}
+
+// Format annotations in owned storage before changing the caller's buffer.
+template <typename... Args>
+static bool AppendItemAnnotation(wchar_t* destination, size_t capacity,
+                                 const wchar_t* format, Args... args)
+{
+    wchar_t line[ITEM_STAT_LINE_BUFFER_CAPACITY] = {};
+    if (_snwprintf_s(line, _countof(line), _TRUNCATE, format, args...) < 0)
+        return false;
+    return AppendItemTextIfFits(destination, capacity, line);
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-__declspec(dllexport)void __stdcall BHOnProperties(wchar_t* wTxt)
+__declspec(dllexport) void __stdcall BHOnPropertiesForItemSized(wchar_t* wTxt, unsigned int capacity, UnitAny* pItem)
 {
-	UnitAny* pItem = *p_D2CLIENT_SelectedInvItem;
+    if (!capacity || BoundedItemTextLength(wTxt, capacity) == capacity)
+        return;
 	UnitItemInfo uInfo;
-	if (!pItem || pItem->dwType != UNIT_ITEM || CreateUnitItemInfo(&uInfo, pItem)) {
+	if (!pItem || pItem->dwType != UNIT_ITEM || !pItem->pItemData || CreateUnitItemInfo(&uInfo, pItem)) {
 		return; // unknown item code
 	}
 
@@ -1526,7 +1560,7 @@ __declspec(dllexport)void __stdcall BHOnProperties(wchar_t* wTxt)
 		}
 		else
 		{
-			if (previousFlags != pItem->dwFlags)
+			if (previousFlags != pItem->pItemData->dwFlags)
 			{
 				previousFlags = uInfo.item->pItemData->dwFlags;
 				item_desc_cache.Clear(&uInfo);
@@ -1542,9 +1576,9 @@ __declspec(dllexport)void __stdcall BHOnProperties(wchar_t* wTxt)
 				return;
 			}
 			wstring wItemName = AnsiToWide(GetItemName(pItem));
-			int maxTextLimit = ITEM_TEXT_SIZE_LIMIT;
-			maxTextLimit -= wItemName.length() + 3; // color code added later
-			maxTextLimit -= wcslen(wTxt) + 3; // color code added later
+			int maxTextLimit = static_cast<int>(capacity - 1);
+			maxTextLimit -= static_cast<int>(wItemName.length()) + 3; // color code added later
+			maxTextLimit -= static_cast<int>(BoundedItemTextLength(wTxt, capacity)) + 3; // color code added later
 
 			bool isEthereal = (pItem->pItemData->dwFlags & ITEM_ETHEREAL) > 0;
 			bool hasSockets = (pItem->pItemData->dwFlags & ITEM_HASSOCKETS) > 0;
@@ -2028,14 +2062,10 @@ __declspec(dllexport)void __stdcall BHOnProperties(wchar_t* wTxt)
 
 			if (shouldShowDesc)
 			{
-				int aLen = wcslen(wTxt);
-				if (aLen < ITEM_TEXT_SIZE_LIMIT) {
-					swprintf_s(wTxt + aLen, ITEM_TEXT_SIZE_LIMIT - aLen,
-						L"%s%s\n",
-						desc.c_str(),
-						GetColorCode(TextColor::White).c_str()
-					);
-				}
+				std::wstring descriptionLine = desc;
+				descriptionLine += GetColorCode(TextColor::White);
+				descriptionLine += L"\n";
+				AppendItemTextIfFits(wTxt, capacity, descriptionLine.c_str());
 			}
 		}
 	}
@@ -2051,7 +2081,7 @@ __declspec(dllexport)void __stdcall BHOnProperties(wchar_t* wTxt)
 		int aLen = 0;
 		bool ebugged = false;
 		bool spawned_with_ed = false;
-		aLen = wcslen(wTxt);
+		aLen = BoundedItemTextLength(wTxt, capacity);
 		ItemsTxt* armorTxt = GetArmorText(pItem);
 		DWORD base = D2COMMON_GetBaseStatSigned(pItem, STAT_DEFENSE, 0); // includes eth bonus if applicable
 		DWORD min = armorTxt->dwminac; // min of non-eth base
@@ -2089,22 +2119,27 @@ __declspec(dllexport)void __stdcall BHOnProperties(wchar_t* wTxt)
 	{
 		// Add alvl
 		if (ilvl != alvl && (quality == ITEM_QUALITY_MAGIC || quality == ITEM_QUALITY_RARE || quality == ITEM_QUALITY_CRAFT)) {
-			int aLen = wcslen(wTxt);
-			if (aLen < ITEM_TEXT_SIZE_LIMIT && alvlLen < ITEM_TEXT_SIZE_LIMIT - aLen) {
-				swprintf_s(wTxt + aLen, ITEM_TEXT_SIZE_LIMIT - aLen, alvlString);
-			}
+			AppendItemTextIfFits(wTxt, capacity, alvlString);
 		}
 
 		// Add ilvl
-		int aLen = wcslen(wTxt);
-		if (aLen < ITEM_TEXT_SIZE_LIMIT && ilvlLen < ITEM_TEXT_SIZE_LIMIT - aLen) {
-			swprintf_s(wTxt + aLen, ITEM_TEXT_SIZE_LIMIT - aLen, ilvlString);
-		}
+		AppendItemTextIfFits(wTxt, capacity, ilvlString);
 	}
 }
 
-__declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuild(UnitAny* pItem, DamageStats* pDmgStats, int nStat, wchar_t* wOut) {
-	wchar_t newDesc[128];
+__declspec(dllexport) void __stdcall BHOnPropertiesSized(wchar_t* wTxt, unsigned int capacity)
+{
+    BHOnPropertiesForItemSized(wTxt, capacity, *p_D2CLIENT_SelectedInvItem);
+}
+
+__declspec(dllexport) void __stdcall BHOnProperties(wchar_t* wTxt)
+{
+    BHOnPropertiesSized(wTxt, ITEM_TOOLTIP_BUFFER_CAPACITY);
+}
+
+__declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuildSized(UnitAny* pItem, DamageStats* pDmgStats, int nStat, wchar_t* wOut, unsigned int capacity) {
+    if (!pItem || !pDmgStats || !wOut || !capacity) return FALSE;
+    wchar_t newDesc[ITEM_STAT_LINE_BUFFER_CAPACITY] = {};
 
 	// Ignore a max stat, use just a min dmg prop to gen the property string
 	if (nStat == STAT_MAXIMUMFIREDAMAGE || nStat == STAT_MAXIMUMCOLDDAMAGE || nStat == STAT_MAXIMUMLIGHTNINGDAMAGE || nStat == STAT_MAXIMUMMAGICALDAMAGE ||
@@ -2179,13 +2214,13 @@ __declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuild(UnitAny* pItem, Dam
 
 		if (stat_min >= stat_max) {
 			szProp = D2LANG_GetLocaleText(D2STR_STRMODPOISONDAMAGE);
-			swprintf_s(newDesc, 128, szProp, stat_max, pDmgStats->nPsnLen / 25); // Per frame
+			if (_snwprintf_s(newDesc, _countof(newDesc), _TRUNCATE, szProp, stat_max, pDmgStats->nPsnLen / 25) < 0) return TRUE; // Per frame
 		}
 		else {
 			szProp = D2LANG_GetLocaleText(D2STR_STRMODPOISONDAMAGERANGE);
-			swprintf_s(newDesc, 128, szProp, stat_min, stat_max, pDmgStats->nPsnLen / 25);
+			if (_snwprintf_s(newDesc, _countof(newDesc), _TRUNCATE, szProp, stat_min, stat_max, pDmgStats->nPsnLen / 25) < 0) return TRUE;
 		}
-		wcscat_s(wOut, 1024, newDesc);
+		AppendItemTextIfFits(wOut, capacity, newDesc);
 		return TRUE;
 	}
 	else if (nStat == STAT_SECONDARYMAXIMUMDAMAGE) {
@@ -2224,36 +2259,48 @@ __declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuild(UnitAny* pItem, Dam
 	}
 
 	if (ranged) {
-		swprintf_s(newDesc, 128, szProp, stat_min, stat_max);
+		if (_snwprintf_s(newDesc, _countof(newDesc), _TRUNCATE, szProp, stat_min, stat_max) < 0) return TRUE;
 	}
 	else {
-		swprintf_s(newDesc, 128, szProp, stat_max);
+		if (_snwprintf_s(newDesc, _countof(newDesc), _TRUNCATE, szProp, stat_max) < 0) return TRUE;
 	}
 
-	// <!--
-	if (newDesc[wcslen(newDesc) - 1] == L'\n')
-		newDesc[wcslen(newDesc) - 1] = L'\0';
-	if (newDesc[wcslen(newDesc) - 1] == L'\n')
-		newDesc[wcslen(newDesc) - 1] = L'\0';
+    size_t length = BoundedItemTextLength(newDesc, _countof(newDesc));
+    if (length == _countof(newDesc)) return TRUE;
+    while (length && newDesc[length - 1] == L'\n')
+        newDesc[--length] = L'\0';
 
-	BHOnPropertyBuild(newDesc, nStat, pItem, 0);
-	// Beside this add-on the function is almost 1:1 copy of Blizzard's one -->
-	wcscat_s(wOut, 1024, newDesc);
-	wcscat_s(wOut, 1024, L"\n");
+    std::wstring baseLine = newDesc;
+    baseLine += L"\n";
+    BHOnPropertyBuildSized(newDesc, nStat, pItem, 0, _countof(newDesc));
+    std::wstring propertyLine = newDesc;
+    propertyLine += L"\n";
+    // Prefer the full annotated line, but do not lose the native damage
+    // value merely because the optional BH annotation consumes extra space.
+    if (!AppendItemTextIfFits(wOut, capacity, propertyLine.c_str()))
+        AppendItemTextIfFits(wOut, capacity, baseLine.c_str());
 
 	return TRUE;
 }
 
-__declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam)
+__declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuild(UnitAny* pItem, DamageStats* pDmgStats, int nStat, wchar_t* wOut)
 {
+    return BHOnDamagePropertyBuildSized(pItem, pDmgStats, nStat, wOut, ITEM_PROPERTY_BUFFER_CAPACITY);
+}
+
+__declspec(dllexport) void __stdcall BHOnPropertyBuildSized(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam, unsigned int capacity)
+{
+    if (!pItem || pItem->dwType != UNIT_ITEM || !pItem->pItemData ||
+        !capacity || BoundedItemTextLength(wOut, capacity) == capacity)
+        return;
 	int nCorruptor = ItemGetCorruptor(pItem, STAT_UNUSED205);
 	BOOL isCorrupted = StatIsCorrupted(nStat, nCorruptor);
 	if (isCorrupted) {
-		int	aLen = wcslen(wOut);
-		int leftSpace = 128 - aLen > 0 ? 128 - aLen : 0;
+		size_t aLen = BoundedItemTextLength(wOut, capacity);
+		size_t leftSpace = capacity - aLen;
 		if (leftSpace) {
-			swprintf_s(wOut + aLen, leftSpace,
-				L"%s\*%s",
+			AppendItemAnnotation(wOut, capacity,
+				L"%s*%s",
 				GetColorCode(TextColor::Gold).c_str(),
 				GetColorCode(TextColor::Blue).c_str());
 		}
@@ -2263,11 +2310,11 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 	isCorrupted = StatIsCorrupted(nStat, nCorruptor);
 	if (isCorrupted) {
 		// Add a red star to corruption mods
-		int	aLen = wcslen(wOut);
-		int leftSpace = 128 - aLen > 0 ? 128 - aLen : 0;
+		size_t aLen = BoundedItemTextLength(wOut, capacity);
+		size_t leftSpace = capacity - aLen;
 		if (leftSpace) {
-			swprintf_s(wOut + aLen, leftSpace,
-				L"%s\*%s",
+			AppendItemAnnotation(wOut, capacity,
+				L"%s*%s",
 				GetColorCode(TextColor::Red).c_str(),
 				GetColorCode(TextColor::Blue).c_str());
 		}
@@ -2290,9 +2337,11 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 	switch (pItem->pItemData->dwQuality) {
 	case ITEM_QUALITY_SET:
 	{
-		SetItemsTxt* pTxt = &(*p_D2COMMON_sgptDataTable)->pSetItemsTxt[pItem->pItemData->dwFileIndex];
-		if (!pTxt)
-			break;
+        auto* tables = *p_D2COMMON_sgptDataTable;
+        if (!tables || !tables->pSetItemsTxt ||
+            pItem->pItemData->dwFileIndex >= tables->dwSetItemsRecs)
+            break;
+        SetItemsTxt* pTxt = &tables->pSetItemsTxt[pItem->pItemData->dwFileIndex];
 		stat = GetItemsTxtStatByMod(pTxt->hStats, 9 + 10, nStat, nStatParam);
 		if (stat) {
 			all_stat = GetAllStatModifier(pTxt->hStats, 9 + 10, nStat, stat);
@@ -2303,10 +2352,11 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 	case ITEM_QUALITY_UNIQUE:
 	{
 		if (pItem->pItemData->dwQuality == ITEM_QUALITY_UNIQUE) {
-			UniqueItemsTxt* pTxt = &(*p_D2COMMON_sgptDataTable)->pUniqueItemsTxt[pItem->pItemData->dwFileIndex];
-			if (!pTxt) {
-				break;
-			}
+            auto* tables = *p_D2COMMON_sgptDataTable;
+            if (!tables || !tables->pUniqueItemsTxt ||
+                pItem->pItemData->dwFileIndex >= tables->dwUniqItemsRecs)
+                break;
+            UniqueItemsTxt* pTxt = &tables->pUniqueItemsTxt[pItem->pItemData->dwFileIndex];
 			stat = GetItemsTxtStatByMod(pTxt->hStats, 12, nStat, nStatParam);
 
 			if (stat != nullptr) {
@@ -2357,11 +2407,14 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 				wchar_t* pFound = wcsstr(wOut, szRolledValue);
 				if (pFound)
 				{
-					wchar_t szTemp[256] = {};
+					wchar_t szTemp[ITEM_STAT_LINE_BUFFER_CAPACITY] = {};
 					int prefixLen = (int)(pFound - wOut);
 					int numLen = (int)wcslen(szRolledValue);
 
-					wcsncpy_s(szTemp, wOut, prefixLen);
+					if (prefixLen < 0 || static_cast<size_t>(prefixLen) >= _countof(szTemp))
+                        break;
+                    memcpy(szTemp, wOut, prefixLen * sizeof(wchar_t));
+                    szTemp[prefixLen] = L'\0';
 
 					if (nStat >= STAT_DEFENSEPERLEVEL && nStat <= STAT_FINDGEMSPERLEVEL)
 					{
@@ -2373,21 +2426,21 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 						swprintf_s(fStatMaxStr, L"%.20g", fStatMax);
 						FixDecimalString(fStatMinStr, 3);
 						FixDecimalString(fStatMaxStr, 3);
-						swprintf_s(szTemp + prefixLen, 256 - prefixLen,
+						if (_snwprintf_s(szTemp + prefixLen, _countof(szTemp) - prefixLen, _TRUNCATE,
 							L"%s[%s - %s]%s",
 							GetColorCode(TextColor::DarkGreen).c_str(),
 							fStatMinStr, fStatMaxStr,
-							GetColorCode(statColor).c_str());
-						wcscat_s(szTemp, 256, pFound + numLen);
+							GetColorCode(statColor).c_str()) < 0) break;
+						if (!AppendItemTextIfFits(szTemp, _countof(szTemp), pFound + numLen)) break;
 					}
 					else if (max_elem_stat == nullptr)
 					{
-						swprintf_s(szTemp + prefixLen, 256 - prefixLen,
+						if (_snwprintf_s(szTemp + prefixLen, _countof(szTemp) - prefixLen, _TRUNCATE,
 							L"%s[%d - %d]%s",
 							GetColorCode(TextColor::DarkGreen).c_str(),
 							statMin, statMax,
-							GetColorCode(statColor).c_str());
-						wcscat_s(szTemp, 256, pFound + numLen);
+							GetColorCode(statColor).c_str()) < 0) break;
+						if (!AppendItemTextIfFits(szTemp, _countof(szTemp), pFound + numLen)) break;
 					}
 					else
 					{
@@ -2423,43 +2476,45 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 
 						if (statMin < statMax && maxStatMin < maxStatMax)
 						{
-							swprintf_s(szTemp + prefixLen, 256 - prefixLen,
+							if (_snwprintf_s(szTemp + prefixLen, _countof(szTemp) - prefixLen, _TRUNCATE,
 								L"%s[%d - %d to %d - %d]%s",
 								GetColorCode(TextColor::DarkGreen).c_str(),
 								statMin, statMax, maxStatMin, maxStatMax,
-								GetColorCode(statColor).c_str());
+								GetColorCode(statColor).c_str()) < 0) break;
 						}
 						else if (statMin < statMax)
 						{
-							swprintf_s(szTemp + prefixLen, 256 - prefixLen,
+							if (_snwprintf_s(szTemp + prefixLen, _countof(szTemp) - prefixLen, _TRUNCATE,
 								L"%s[%d - %d]%s",
 								GetColorCode(TextColor::DarkGreen).c_str(),
 								statMin, statMax,
-								GetColorCode(statColor).c_str());
+								GetColorCode(statColor).c_str()) < 0) break;
 						}
 						else
 						{
-							swprintf_s(szTemp + prefixLen, 256 - prefixLen,
+							if (_snwprintf_s(szTemp + prefixLen, _countof(szTemp) - prefixLen, _TRUNCATE,
 								L"%s[%d to %d - %d]%s",
 								GetColorCode(TextColor::DarkGreen).c_str(),
 								statMin, maxStatMin, maxStatMax,
-								GetColorCode(statColor).c_str());
+								GetColorCode(statColor).c_str()) < 0) break;
 						}
 
-						if (suffixStart < (int)wcslen(wOut))
+						if (suffixStart < (int)BoundedItemTextLength(wOut, capacity))
 						{
-							wcscat_s(szTemp, 256, wOut + suffixStart);
+							if (!AppendItemTextIfFits(szTemp, _countof(szTemp), wOut + suffixStart)) break;
 						}
 					}
 
-					wcscpy_s(wOut, 256, szTemp);
+					const size_t replacementLength = BoundedItemTextLength(szTemp, _countof(szTemp));
+                    if (replacementLength < _countof(szTemp) && replacementLength < capacity)
+                        memcpy(wOut, szTemp, (replacementLength + 1) * sizeof(wchar_t));
 				}
 				break;
 			}
 
 			if (statMin < statMax || max_elem_stat != nullptr) {
-				int	aLen = wcslen(wOut);
-				int leftSpace = 128 - aLen > 0 ? 128 - aLen : 0;
+				size_t aLen = BoundedItemTextLength(wOut, capacity);
+				size_t leftSpace = capacity - aLen;
 
 				if (nStat >= STAT_DEFENSEPERLEVEL && nStat <= STAT_FINDGEMSPERLEVEL)
 				{
@@ -2474,7 +2529,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 					FixDecimalString(fStatMinStr, 3);
 					FixDecimalString(fStatMaxStr, 3);
 					if (leftSpace) {
-						swprintf_s(wOut + aLen, leftSpace,
+						AppendItemAnnotation(wOut, capacity,
 							L" %s[%s - %s]%s",
 							GetColorCode(TextColor::DarkGreen).c_str(),
 							fStatMinStr,
@@ -2487,7 +2542,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 					if (leftSpace) {
 						if (max_elem_stat == nullptr)
 						{
-							swprintf_s(wOut + aLen, leftSpace,
+							AppendItemAnnotation(wOut, capacity,
 								L" %s[%d - %d]%s",
 								GetColorCode(TextColor::DarkGreen).c_str(),
 								statMin,
@@ -2500,7 +2555,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 							int maxStatMax = max_elem_stat->dwMax;
 							if (statMin < statMax && maxStatMin < maxStatMax)
 							{
-								swprintf_s(wOut + aLen, leftSpace,
+								AppendItemAnnotation(wOut, capacity,
 									L" %s[%d - %d to %d - %d]%s",
 									GetColorCode(TextColor::DarkGreen).c_str(),
 									statMin,
@@ -2511,7 +2566,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 							}
 							else if (maxStatMin < maxStatMax)
 							{
-								swprintf_s(wOut + aLen, leftSpace,
+								AppendItemAnnotation(wOut, capacity,
 									L" %s[%d to %d - %d]%s",
 									GetColorCode(TextColor::DarkGreen).c_str(),
 									statMin,
@@ -2546,8 +2601,8 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 				}
 
 				if (statMin < statMax || max_elem_stat != nullptr) {
-					int	aLen = wcslen(wOut);
-					int leftSpace = 128 - aLen > 0 ? 128 - aLen : 0;
+					size_t aLen = BoundedItemTextLength(wOut, capacity);
+					size_t leftSpace = capacity - aLen;
 
 					if (nStat >= STAT_DEFENSEPERLEVEL && nStat <= STAT_FINDGEMSPERLEVEL)
 					{
@@ -2562,7 +2617,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 						FixDecimalString(fStatMinStr, 3);
 						FixDecimalString(fStatMaxStr, 3);
 						if (leftSpace) {
-							swprintf_s(wOut + aLen, leftSpace,
+							AppendItemAnnotation(wOut, capacity,
 								L" %s[%s - %s]%s",
 								GetColorCode(TextColor::DarkGreen).c_str(),
 								fStatMinStr,
@@ -2575,7 +2630,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 						if (leftSpace) {
 							if (max_elem_stat == nullptr)
 							{
-								swprintf_s(wOut + aLen, leftSpace,
+								AppendItemAnnotation(wOut, capacity,
 									L" %s[%d - %d]%s",
 									GetColorCode(TextColor::DarkGreen).c_str(),
 									statMin,
@@ -2588,7 +2643,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 								int maxStatMax = max_elem_stat->dwMax;
 								if (statMin < statMax && maxStatMin < maxStatMax)
 								{
-									swprintf_s(wOut + aLen, leftSpace,
+									AppendItemAnnotation(wOut, capacity,
 										L" %s[%d - %d to %d - %d]%s",
 										GetColorCode(TextColor::DarkGreen).c_str(),
 										statMin,
@@ -2599,7 +2654,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 								}
 								else if (maxStatMin < maxStatMax)
 								{
-									swprintf_s(wOut + aLen, leftSpace,
+									AppendItemAnnotation(wOut, capacity,
 										L" %s[%d to %d - %d]%s",
 										GetColorCode(TextColor::DarkGreen).c_str(),
 										statMin,
@@ -2803,8 +2858,8 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 			}
 
 			if (min < max || max_elem_stat != nullptr) {
-				int	aLen = wcslen(wOut);
-				int leftSpace = 128 - aLen > 0 ? 128 - aLen : 0;
+				size_t aLen = BoundedItemTextLength(wOut, capacity);
+				size_t leftSpace = capacity - aLen;
 				if (nStat >= STAT_DEFENSEPERLEVEL && nStat <= STAT_FINDGEMSPERLEVEL)
 				{
 					//statMin = D2COMMON_GetBaseStatSigned(D2CLIENT_GetPlayerUnit(), STAT_LEVEL, 0) * statMin >> 3;
@@ -2818,7 +2873,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 					FixDecimalString(fStatMinStr, 3);
 					FixDecimalString(fStatMaxStr, 3);
 					if (leftSpace) {
-						swprintf_s(wOut + aLen, leftSpace,
+						AppendItemAnnotation(wOut, capacity,
 							L" %s[%s - %s]%s",
 							GetColorCode(TextColor::DarkGreen).c_str(),
 							fStatMinStr,
@@ -2831,7 +2886,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 					if (leftSpace) {
 						if (max_elem_stat == nullptr)
 						{
-							swprintf_s(wOut + aLen, leftSpace,
+							AppendItemAnnotation(wOut, capacity,
 								L" %s[%d - %d]%s",
 								GetColorCode(TextColor::DarkGreen).c_str(),
 								min,
@@ -2844,7 +2899,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 							int maxStatMax = max_elem_stat->dwMax;
 							if (min < max && maxStatMin < maxStatMax)
 							{
-								swprintf_s(wOut + aLen, leftSpace,
+								AppendItemAnnotation(wOut, capacity,
 									L" %s[%d - %d to %d - %d]%s",
 									GetColorCode(TextColor::DarkGreen).c_str(),
 									min,
@@ -2855,7 +2910,7 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 							}
 							else if (maxStatMin < maxStatMax)
 							{
-								swprintf_s(wOut + aLen, leftSpace,
+								AppendItemAnnotation(wOut, capacity,
 									L" %s[%d to %d - %d]%s",
 									GetColorCode(TextColor::DarkGreen).c_str(),
 									min,
@@ -2872,6 +2927,11 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 	} break;
 
 	}
+}
+
+__declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam)
+{
+    BHOnPropertyBuildSized(wOut, nStat, pItem, nStatParam, ITEM_STAT_LINE_BUFFER_CAPACITY);
 }
 
 #ifdef __cplusplus
@@ -2893,20 +2953,11 @@ ItemsTxtStat* GetItemsTxtStatByMod(ItemsTxtStat* pStats, int nStats, int nStat, 
 		return nullptr;
 	}
 	for (int i = 0; i < nStats; ++i) {
-		try {
-			IsBadReadPtr(pStats, sizeof(ItemsTxtStat));
-		}
-		catch (...) {
-			return nullptr;
-		}
-
-		if (pStats[i].dwProp == 0xffffffff || pStats[i].dwProp > (*p_D2COMMON_sgptDataTable)->dwProportiesRecs) {
-			break;
-		}
-		PropertiesTxt* pProp = &(*p_D2COMMON_sgptDataTable)->pPropertiesTxt[pStats[i].dwProp];
-		if (pProp == nullptr) {
-			break;
-		}
+        auto* tables = *p_D2COMMON_sgptDataTable;
+        if (!pStats || !tables || !tables->pPropertiesTxt ||
+            pStats[i].dwProp >= tables->dwProportiesRecs)
+            break;
+        PropertiesTxt* pProp = &tables->pPropertiesTxt[pStats[i].dwProp];
 
 		if (pProp->wStat[0] == 0xFFFF && pProp->nFunc[0] == 7 && (nStat == STAT_ENHANCEDDAMAGE || nStat == STAT_ENHANCEDMINIMUMDAMAGE || nStat == STAT_ENHANCEDMAXIMUMDAMAGE ||
 			nStat == STAT_MAXENHANCEDDMGPERTIME || nStat == STAT_MAXENHANCEDDMGPERLEVEL)) {
@@ -2954,15 +3005,13 @@ ItemsTxtStat* GetItemsTxtStatByMod(ItemsTxtStat* pStats, int nStats, int nStat, 
 ItemsTxtStat* GetAllStatModifier(ItemsTxtStat* pStats, int nStats, int nStat, ItemsTxtStat* pOrigin)
 {
 	for (int i = 0; i < nStats; ++i) {
-		if (pStats[i].dwProp == 0xffffffff)
-			break;
-		if (pStats[i].dwProp == pOrigin->dwProp)
-			continue;
-
-		PropertiesTxt* pProp = &(*p_D2COMMON_sgptDataTable)->pPropertiesTxt[pStats[i].dwProp];
-		if (pProp == nullptr) {
-			break;
-		}
+        auto* tables = *p_D2COMMON_sgptDataTable;
+        if (!pStats || !pOrigin || !tables || !tables->pPropertiesTxt ||
+            pStats[i].dwProp >= tables->dwProportiesRecs)
+            break;
+        if (pStats[i].dwProp == pOrigin->dwProp)
+            continue;
+        PropertiesTxt* pProp = &tables->pPropertiesTxt[pStats[i].dwProp];
 
 		for (int j = 0; j < 7; ++j) {
 			if (pProp->wStat[j] == 0xFFFF) {
@@ -2984,15 +3033,13 @@ ItemsTxtStat* GetMaxElemStatFromMin(ItemsTxtStat* pStats, int nStats, int nStat,
 	}
 
 	for (int i = 0; i < nStats; ++i) {
-		if (pStats[i].dwProp == 0xffffffff)
-			break;
-		if (pStats[i].dwProp == pOrigin->dwProp)
-			continue;
-
-		PropertiesTxt* pProp = &(*p_D2COMMON_sgptDataTable)->pPropertiesTxt[pStats[i].dwProp];
-		if (pProp == nullptr) {
-			break;
-		}
+        auto* tables = *p_D2COMMON_sgptDataTable;
+        if (!pStats || !pOrigin || !tables || !tables->pPropertiesTxt ||
+            pStats[i].dwProp >= tables->dwProportiesRecs)
+            break;
+        if (pStats[i].dwProp == pOrigin->dwProp)
+            continue;
+        PropertiesTxt* pProp = &tables->pPropertiesTxt[pStats[i].dwProp];
 
 		for (int j = 0; j < 7; ++j) {
 			if (pProp->wProp != 28 && pProp->wStat[j] == 0xFFFF) {
@@ -3047,6 +3094,8 @@ ItemsTxtStat* GetMaxElemStatFromMin(ItemsTxtStat* pStats, int nStats, int nStat,
 
 int ItemGetCorruptor(UnitAny* pItem, int nStat)
 {
+    if (!pItem || !pItem->pStats || !pItem->pStats->pSetStat)
+        return -1;
 	int corruptor = -1;
 
 	for (int i = 0; i < pItem->pStats->wSetStatCount; i++) {
