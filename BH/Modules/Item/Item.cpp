@@ -50,6 +50,7 @@
 #include "../../BH.h"
 #include "../../D2Stubs.h"
 #include "ItemDisplay.h"
+#include "SoECorruption.h"
 #include "../../lrucache.hpp"
 #include "../GameSettings/GameSettings.h"
 
@@ -70,6 +71,11 @@ std::map<WORD, BYTE> throwableMap;
 std::map<WORD, BYTE> bodyLocMap;
 std::map<WORD, WORD> parentMap1;
 std::map<WORD, WORD> parentMap2;
+
+// Resolve the same ItemTypes codes used by CubeMain; do not assume numeric type IDs.
+static int corruptionTypeIds[SoECorruption::CategoryCount] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+};
 
 std::vector<StatProperties*> AllStatList;
 std::vector<CharStats*> CharList;
@@ -200,10 +206,18 @@ void GetItemStats()
 
 void GetItemTypeMaps()
 {
+	for (int& typeId : corruptionTypeIds)
+		typeId = -1;
+
 	DWORD dwItemsTypeRecs = (*p_D2COMMON_sgptDataTable)->dwItemsTypeRecs;
 	for (auto d = 0; d < dwItemsTypeRecs; d++)
 	{
 		D2ItemTypesTxt* pItemsTypeTxt = &(*p_D2COMMON_sgptDataTable)->pItemsTypeTxt[d];
+		for (int category = 0; category < SoECorruption::CategoryCount; ++category)
+		{
+			if (memcmp(pItemsTypeTxt->szCode, SoECorruption::TypeCodes[category], 4) == 0)
+				corruptionTypeIds[category] = d;
+		}
 		if (pItemsTypeTxt->szCode)
 		{
 			throwableMap[d] = pItemsTypeTxt->nThrowable;
@@ -2244,34 +2258,74 @@ __declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuild(UnitAny* pItem, Dam
 	return TRUE;
 }
 
+static SoECorruption::Category GetCorruptionCategory(UnitAny* pItem)
+{
+	// Match using native ItemTypes equivalence rules in CubeMain recipe order.
+	for (int category = 0; category < SoECorruption::CategoryCount; ++category)
+	{
+		if (corruptionTypeIds[category] >= 0 &&
+			D2COMMON_IsMatchingType(pItem, corruptionTypeIds[category]))
+			return static_cast<SoECorruption::Category>(category);
+	}
+	return SoECorruption::Unknown;
+}
+
+static bool IsSoECorruptionStat(SoECorruption::Category category, int stat,
+	int corruptorIndex, bool allowLegacyFallback)
+{
+	// ItemGetCorruptor returns raw marker - 2 for the original PD2 table.
+	if (corruptorIndex < 0)
+		return false;
+
+	const auto* mapping = SoECorruption::Find(category, corruptorIndex + 2);
+	if (mapping)
+		return SoECorruption::Affects(mapping, stat);
+
+	// Preserve the original first-stage indicators for map/special items and
+	// legacy outcomes no longer present in the ordinary equipment pool.
+	// An unknown second-stage ID must never fall back to the old global table.
+	return allowLegacyFallback && StatIsCorrupted(stat, corruptorIndex);
+}
+
+static void AppendPropertyIndicators(wchar_t* out, TextColor color, int count)
+{
+	if (!out || count <= 0)
+		return;
+
+	// Retain the callback's existing 128-wchar buffer contract. Append only
+	// if the complete suffix (including color restore and terminator) fits.
+	const size_t capacity = 128;
+	size_t length = 0;
+	while (length < capacity && out[length])
+		++length;
+	if (length == capacity)
+		return;
+
+	std::wstring suffix(GetColorCode(color));
+	suffix.append(count, L'*');
+	suffix += GetColorCode(TextColor::Blue);
+	if (suffix.size() < capacity - length)
+		wcscpy_s(out + length, capacity - length, suffix.c_str());
+}
+
 __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam)
 {
-	int nCorruptor = ItemGetCorruptor(pItem, STAT_UNUSED205);
-	BOOL isCorrupted = StatIsCorrupted(nStat, nCorruptor);
-	if (isCorrupted) {
-		int	aLen = wcslen(wOut);
-		int leftSpace = 128 - aLen > 0 ? 128 - aLen : 0;
-		if (leftSpace) {
-			swprintf_s(wOut + aLen, leftSpace,
-				L"%s\*%s",
-				GetColorCode(TextColor::Gold).c_str(),
-				GetColorCode(TextColor::Blue).c_str());
-		}
-	}
+	if (!wOut || !pItem || pItem->dwType != UNIT_ITEM || !pItem->pStats || !pItem->pItemData)
+		return;
 
-	nCorruptor = ItemGetCorruptor(pItem, STAT_CORRUPTED);
-	isCorrupted = StatIsCorrupted(nStat, nCorruptor);
-	if (isCorrupted) {
-		// Add a red star to corruption mods
-		int	aLen = wcslen(wOut);
-		int leftSpace = 128 - aLen > 0 ? 128 - aLen : 0;
-		if (leftSpace) {
-			swprintf_s(wOut + aLen, leftSpace,
-				L"%s\*%s",
-				GetColorCode(TextColor::Red).c_str(),
-				GetColorCode(TextColor::Blue).c_str());
-		}
-	}
+	// Preserve the existing gold indicator and legacy desecration lookup.
+	if (StatIsCorrupted(nStat, ItemGetCorruptor(pItem, STAT_UNUSED205)))
+		AppendPropertyIndicators(wOut, TextColor::Gold, 1);
+
+	const auto category = GetCorruptionCategory(pItem);
+	const int first = ItemGetCorruptor(pItem, STAT_CORRUPTED);
+	const int second = ItemGetCorruptor(pItem, SoECorruption::TwiceCorruptedStat);
+
+	const int corruptionCount =
+		(IsSoECorruptionStat(category, nStat, first, true) ? 1 : 0) +
+		(IsSoECorruptionStat(category, nStat, second, false) ? 1 : 0);
+
+	AppendPropertyIndicators(wOut, TextColor::Red, corruptionCount);
 
 	if (!(App.lootfilter.alwaysShowStatRanges.value ||
 		(pItem->pItemData && pItem->pItemData->dwFlags & ITEMFLAG_FAKE_COMPENDIUM_TAB) ||
