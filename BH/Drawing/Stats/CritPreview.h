@@ -151,6 +151,10 @@ namespace CritPreview
         for (const auto& p : pets)
             if (p.origin == selected) rows.push_back(Preview(player, p.skill, p.route, true, p.name));
         if (rows.empty()) rows.push_back(Preview(player, selected));
+        // A single-action summon is presented by its selected skill name,
+        // not its internal damage skill. Keep the actual damage-skill query
+        // above unchanged; multi-action summons retain separate action labels.
+        else if (rows.size() == 1) rows.front().name = SkillName(selected);
         return rows;
     }
 

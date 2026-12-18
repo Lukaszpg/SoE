@@ -369,18 +369,18 @@ void StatsDisplay::OnDraw()
 		Boxhook::Draw(baseX, GetY(), baseWidth, GetYSize(), White, Drawing::BTBlack);
 		Framehook::DrawRectStub(&pRect);
 
-		auto drawCrit = [&](int left, int right, int& rowY) {
-			Texthook::Draw(left, (rowY += 16), None, 6, Gold, "Critical Strike");
-			Texthook::Draw(right, rowY, Right, 6, Gold, "Chance / Mult.");
+		auto drawCrit = [&](int left, int second, int& rowY) {
+			Texthook::Draw(left, (rowY += 16), None, 6, Gold, "Critical Strike:");
+			Texthook::Draw(second, rowY, None, 6, Gold, "Chance / Mult.");
 			for (const auto& row : critRows)
 			{
 				std::string label = row.name.size() > 25 ? row.name.substr(0, 22) + "..." : row.name;
-				Texthook::Draw(left, (rowY += 12), None, 6, Gold, "%s", label.c_str());
+				Texthook::Draw(left, (rowY += 12), None, 6, White, "%s", label.c_str());
 				if (row.available)
-					Texthook::Draw(right, rowY, Right, 6, White, "%.2f%% / %u%%",
+					Texthook::Draw(second, rowY, None, 6, White, "%.2f%% / %u%%",
 						row.values.chanceBP / 100.0, row.values.multiplier);
 				else
-					Texthook::Draw(right, rowY, Right, 6, White, "N/A");
+					Texthook::Draw(second, rowY, None, 6, White, "N/A");
 			}
 		};
 		if (side)
@@ -391,7 +391,7 @@ void StatsDisplay::OnDraw()
 			Boxhook::Draw(sideX, GetY(), critWidth, sideHeight, White, Drawing::BTBlack);
 			Framehook::DrawRectStub(&critRect);
 			int critY = GetY() - 8;
-			drawCrit(sideX + 5, sideX + critWidth - 5, critY);
+			drawCrit(sideX + 5, sideX + 5 + critWidth / 2, critY);
 		}
 
 		Texthook::Draw(column1,
@@ -806,7 +806,7 @@ void StatsDisplay::OnDraw()
 			L"Open Wounds: ÿc0%d%%/+%d",
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_OPENWOUNDS, 0)),
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DEEP_WOUNDS, 0)) + nOWCharDPS);
-		if (!side) drawCrit(column1, pRect.right - 5, y);
+		if (!side) drawCrit(column1, column2, y);
 		Texthook::Draw(column1,
 			(y += 16),
 			None,
