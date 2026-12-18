@@ -116,7 +116,7 @@ namespace CritPreview
     // For ordinary summon attacks the game deliberately uses the origin skill.
     static const PetAction pets[] = {
         {28,488,789,"Strafe"},
-        {32,32,-1,"Normal Attack"},{32,489,-1,"Power Strike"},{32,20,205,"Lightning Bolt"},{32,358,-1,"Splash"},
+        {32,32,-1,"Normal Attack"},{32,489,-1,"Power Strike"},{32,358,-1,"Splash"},
         {62,586,710,"Fire Ball"},
         {70,70,-1,"Normal Attack"},{70,393,-1,"Splash"},
         {75,75,-1,"Normal Attack"},
@@ -130,14 +130,16 @@ namespace CritPreview
         {222,294,-3,"Poison attack"},
         {227,227,-1,"Normal Attack"},{227,393,-1,"Splash"},
         {237,237,-1,"Normal Attack"},{237,393,-1,"Splash"},
-        {247,247,-1,"Normal Attack"},{247,358,-1,"Splash"},
+        {247,247,-1,"Normal Attack"},{247,358,-1,"Splash"},{247,326,-3,"Bear Smite"},
         {257,257,392,"Blade Sentinel"},
         {261,306,495,"Charged Bolt"},{262,281,518,"Wake of Fire"},
         {268,268,-1,"Normal Attack"},{268,358,-1,"Splash"},{268,-1,-3,"Copied skills"},
         {271,313,526,"Chain Lightning"},{272,311,-3,"Inferno"},
         {276,312,-1,"Corpse Explosion"},
         {279,279,-1,"Normal Attack"},{279,358,-1,"Splash"},
-        {279,259,-1,"Fists of Fire"},{279,265,-1,"Cobra Strike"},{279,269,-1,"Claws of Thunder"},
+        {279,259,-1,"Fists of Fire"},{279,266,506,"Blade Fury"},{279,274,-1,"Blades of Ice"},
+        {279,260,-1,"Dragon Claw"},{279,275,-1,"Dragon Flight"},{279,269,-1,"Claws of Thunder"},
+        {279,265,-1,"Cobra Strike"},
         {279,270,-1,"Dragon Tail"},{279,273,-1,"Mind Blast"},{279,280,-1,"Royal Strike"},
         {279,-1,-3,"Other dynamic skills"},
         {366,392,715,"Lightning"},{383,337,247,"Fire Bolt"}
