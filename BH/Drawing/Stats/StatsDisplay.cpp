@@ -25,7 +25,7 @@ namespace
 
 	// Layer-zero ItemStatCost values. The maximums are modifiers too.
 	// Skill-specific base values and caps do not belong in this view.
-	enum class ValueKind { Count, Percent, Pair };
+	enum class ValueKind { Count, Percent, Pair, CrushingBlow, OpenWounds };
 	struct StatRow
 	{
 		const char* label;
@@ -35,6 +35,8 @@ namespace
 	};
 
 	const StatRow damageRows[] = {
+		{ "Crushing Blow", STAT_CRUSHINGBLOW, ValueKind::CrushingBlow },
+		{ "Open Wounds", STAT_OPENWOUNDS, ValueKind::OpenWounds },
 		{ "Open Wounds Stacks", 527, ValueKind::Count },
 		{ "Faster Poison", 521, ValueKind::Percent },
 		{ "Faster Open Wounds", 528, ValueKind::Percent },
@@ -94,7 +96,8 @@ namespace
 		Framehook::DrawRectStub(&rect);
 	}
 
-	void DrawModifierPanels(UnitAny* unit, bool isMerc, int x, int top, int step)
+	void DrawModifierPanels(UnitAny* unit, bool isMerc, int x, int top, int step,
+		int crushingBonus, int crushingEfficiency, int woundsDps)
 	{
 		for (const auto& panel : modifierPanels)
 		{
@@ -109,7 +112,12 @@ namespace
 				rowY += step;
 				Texthook::Draw(x + 6, rowY, None, 6, Gold, "%s:", row.label);
 				const int right = x + kStatsWidth - 6;
-				if (row.kind == ValueKind::Pair)
+				if (row.kind == ValueKind::CrushingBlow)
+					Texthook::Draw(right, rowY, Right, 6, White, "%d%% / %d%%",
+						value + crushingBonus, crushingEfficiency);
+				else if (row.kind == ValueKind::OpenWounds)
+					Texthook::Draw(right, rowY, Right, 6, White, "%d%% / %+d", value, woundsDps);
+				else if (row.kind == ValueKind::Pair)
 					Texthook::Draw(right, rowY, Right, 6, White, "%d / %d", value,
 						static_cast<int>(D2COMMON_GetUnitStat(unit, row.maximum, 0)));
 				else
@@ -330,7 +338,7 @@ StatsDisplay::~StatsDisplay()
 
 void StatsDisplay::LoadConfig()
 {
-	int height = 654; // OnDraw sizes both columns for the current unit and resolution.
+	int height = 638; // OnDraw sizes both columns for the current unit and resolution.
 	customStats.clear();
 
 	for (map<string, string>::iterator it = App.screen.additionalStats.values.begin(); it != App.screen.additionalStats.values.end(); it++)
@@ -453,7 +461,8 @@ void StatsDisplay::OnDraw()
 
 		const bool enumerateAttacks = isMerc || critRows.size() > 1;
 		const int attackRows = static_cast<int>(critRows.size());
-		const int attackHeight = enumerateAttacks ? 26 + 12 * attackRows + kStatsGap : 0;
+		const int attackStep = available < 480 ? 10 : 12;
+		const int attackHeight = enumerateAttacks ? 26 + attackStep * attackRows + kStatsGap : 0;
 		int panelRows = 0;
 		for (const auto& panel : modifierPanels) panelRows += panel.VisibleRows(isMerc) + 1;
 		const int fixedSide = attackHeight
@@ -462,10 +471,10 @@ void StatsDisplay::OnDraw()
 		const int sideHeight = fixedSide + panelRows * panelStep;
 
 		// Reserve space for section gaps, two IAS continuation lines and the footer.
-		const int baseRows = 33 + (enumerateAttacks ? 0 : 1)
+		const int baseRows = 32 + (enumerateAttacks ? 0 : 1)
 			+ static_cast<int>(customStats.size());
 		const int fixedBase = 8 * 8 + 16 + 14 + 4 + (customStats.empty() ? 0 : 8)
-			+ (enumerateAttacks ? 0 : 12 * attackRows);
+			+ (enumerateAttacks ? 0 : attackStep * attackRows);
 		const int rowStep = max(10, min(16, (available - fixedBase) / baseRows));
 		const int baseHeight = min(available, fixedBase + rowStep * baseRows);
 		SetX(baseX);
@@ -484,7 +493,7 @@ void StatsDisplay::OnDraw()
 			for (const auto& row : critRows)
 			{
 				std::string label = row.name.size() > 25 ? row.name.substr(0, 22) + "..." : row.name;
-				Texthook::Draw(left, (rowY += 12), None, 6, White, "%s", label.c_str());
+				Texthook::Draw(left, (rowY += attackStep), None, 6, White, "%s", label.c_str());
 				if (row.available)
 					Texthook::Draw(second, rowY, None, 6, White, "%.2f%% / %u%%",
 						row.values.chanceBP / 100.0, row.values.multiplier);
@@ -498,7 +507,6 @@ void StatsDisplay::OnDraw()
 			int critY = top + 8 - rowStep;
 			drawCrit(sideX + 5, sideX + 5 + kStatsWidth / 2, critY);
 		}
-		DrawModifierPanels(unit, isMerc, sideX, top + attackHeight, panelStep);
 
 		Texthook::Draw(column1,
 			(y += 8),
@@ -903,31 +911,19 @@ void StatsDisplay::OnDraw()
 		int nOWFrameDamage = D2GAME_CalcOpenWoundsDamage(vLevelThreshold, player_level) + 40;
 		int nOWCharDPS = (nOWFrameDamage * 25) / 256;
 
-		int nCrushingBlowChance = D2COMMON_GetUnitStat(unit, STAT_CRUSHINGBLOW, 0) + GetMasteryStat(unit, STAT_CRUSHINGBLOW, SKILL_TWOHANDMASTERY);
+		int crushingBonus = GetMasteryStat(unit, STAT_CRUSHINGBLOW, SKILL_TWOHANDMASTERY);
 		if (pSkillsTxt && skillId == SKILL_SMITE)
 		{
-			nCrushingBlowChance += D2COMMON_10786_SKILLS_EvaluateSkillFormula(unit, pSkillsTxt->dwCalc3, skillId, skillLevel);
+			crushingBonus += D2COMMON_10786_SKILLS_EvaluateSkillFormula(unit, pSkillsTxt->dwCalc3, skillId, skillLevel);
 		}
 
 		int nCrushingBlowEfficiency = 100 + D2COMMON_GetUnitStat(unit, STAT_CRUSHINGBLOW_EFFICIENCY, 0) + GetMasteryStat(unit, STAT_CRUSHINGBLOW_EFFICIENCY, SKILL_TWOHANDMASTERY);
 		int nPierce = D2COMMON_GetUnitStat(unit, STAT_PIERCINGATTACK, 0) + D2COMMON_GetUnitStat(unit, STAT_PIERCE, 0); //+ GetMasteryStat(unit, STAT_PIERCE, SKILL_THROWINGMASTERY);
 
-		Texthook::Draw(column1,
-			(y += rowStep),
-			None,
-			6,
-			Gold,
-			L"Crushing Blow:ÿc0 %d / %d%%",
-			static_cast<int>(nCrushingBlowChance),
-			static_cast<int>(nCrushingBlowEfficiency));
-		Texthook::Draw(column2,
-			y,
-			None,
-			6,
-			Gold,
-			L"Open Wounds: ÿc0%d%%/+%d",
-			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_OPENWOUNDS, 0)),
+		DrawModifierPanels(unit, isMerc, sideX, top + attackHeight, panelStep,
+			crushingBonus, nCrushingBlowEfficiency,
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DEEP_WOUNDS, 0)) + nOWCharDPS);
+
 		if (!enumerateAttacks) drawCrit(column1, column2, y);
 		Texthook::Draw(column1,
 			(y += rowStep),
