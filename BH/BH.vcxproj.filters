@@ -132,6 +132,9 @@
     <ClInclude Include="Drawing\Stats\StatsDisplay.h">
       <Filter>Drawing\Stats</Filter>
     </ClInclude>
+    <ClInclude Include="Drawing\Stats\CritPreview.h">
+      <Filter>Drawing\Stats</Filter>
+    </ClInclude>
     <ClInclude Include="Drawing\Basic\Boxhook\Boxhook.h">
       <Filter>Drawing\Basic\Boxhook</Filter>
     </ClInclude>

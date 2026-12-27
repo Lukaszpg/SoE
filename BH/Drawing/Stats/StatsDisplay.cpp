@@ -12,6 +12,8 @@
 #include "../../Modules/GameSettings/GameSettings.h"
 
 #include <set>
+#include <cstring>
+#include "CritPreview.h"
 
 using namespace Drawing;
 
@@ -251,8 +253,9 @@ void StatsDisplay::LoadConfig()
 	}
 	if (customStats.size() > 0) { height += (customStats.size() * 16) + 8; }
 
-	int xPos = App.general.statsOnRight.value ? *p_D2CLIENT_ScreenSizeX - 10 - GetXSize() : 10;
+	int xPos = App.general.statsOnRight.value ? *p_D2CLIENT_ScreenSizeX - 10 - 300 : 10;
 	SetX(xPos);
+	SetXSize(300);
 	SetYSize(height);
 }
 
@@ -317,32 +320,79 @@ void StatsDisplay::OnDraw()
 	bool     isMerc = false;
 	if (!unit)
 		return;
-	int column1 = GetX() + 5;
-	int column2 = column1 + GetXSize() / 2;
-
 	if (!IsMinimized())
 	{
-		int xPos = App.general.statsOnRight.value ? *p_D2CLIENT_ScreenSizeX - 10 - GetXSize() : 10;
-		SetX(xPos);
-
 		if (D2CLIENT_GetUIState(UI_MERC))
 		{
 			unit = D2CLIENT_GetMercUnit();
 			isMerc = true;
 		}
+		if (!unit) return;
+
+		// Read one selected skill per frame, shared with the breakpoint display.
+		Skill* rightSkill = !isMerc && unit->pInfo ? D2COMMON_10507_UNITS_GetRightSkill(unit) : nullptr;
+		int skillId = rightSkill && rightSkill->pSkillInfo ? static_cast<int>(rightSkill->pSkillInfo->wSkillId) : -1;
+		int skillLevel = rightSkill ? rightSkill->skillLevel : 1;
+		BnetData* pData = *p_D2LAUNCH_BnData;
+		if (!pData) return;
+		bool expansion = (pData->nCharFlags & PLAYER_TYPE_EXPANSION) != 0;
+		auto critRows = isMerc ? CritPreview::Mercenary(unit, expansion) : CritPreview::Player(unit, skillId);
+
+		// Keep the familiar base panel. On short screens, a multi-row critical
+		// section moves to an adjacent panel instead of clipping the other stats.
+		const int baseWidth = 300, critWidth = 300, gap = 4;
+		const int baseHeight = 342 + 8 * 7 + 16 * 11 + (customStats.empty() ? 0 : static_cast<int>(customStats.size()) * 16 + 8);
+		const int extraHeight = 12 * static_cast<int>(critRows.size());
+		const int screenWidth = *p_D2CLIENT_ScreenSizeX;
+		const int screenHeight = Hook::GetScreenHeight();
+		bool side = static_cast<int>(GetY()) + baseHeight + extraHeight > screenHeight
+			&& screenWidth >= baseWidth + critWidth + gap + 20;
+		int totalWidth = baseWidth + (side ? critWidth + gap : 0);
+		int xPos = App.general.statsOnRight.value ? screenWidth - 10 - totalWidth : 10;
+		SetX(xPos);
+		SetXSize(totalWidth);
+		// Use a fresh height for every draw (also when switching merc/player).
+		SetYSize(min(baseHeight + (side ? 0 : extraHeight), screenHeight - static_cast<int>(GetY())));
+		int baseX = xPos + (side && App.general.statsOnRight.value ? critWidth + gap : 0);
+		int column1 = baseX + 5;
+		int column2 = column1 + baseWidth / 2;
+
 		for (std::list<Hook*>::iterator it = Hooks.begin(); it != Hooks.end(); ++it)
 			(*it)->OnDraw();
 
-		int  y = GetY();
+		int y = GetY();
 		RECT pRect;
-		pRect.left = GetX();
+		pRect.left = baseX;
 		pRect.top = y;
-		pRect.right = x + GetXSize();
+		pRect.right = baseX + baseWidth;
 		pRect.bottom = y + GetYSize();
-		Boxhook::Draw(GetX(), GetY(), GetXSize(), GetYSize(), White, Drawing::BTBlack);
-
+		Boxhook::Draw(baseX, GetY(), baseWidth, GetYSize(), White, Drawing::BTBlack);
 		Framehook::DrawRectStub(&pRect);
 
+		auto drawCrit = [&](int left, int second, int& rowY) {
+			Texthook::Draw(left, (rowY += 16), None, 6, Gold, "Critical Strike:");
+			Texthook::Draw(second, rowY, None, 6, Gold, "Chance / Mult.");
+			for (const auto& row : critRows)
+			{
+				std::string label = row.name.size() > 25 ? row.name.substr(0, 22) + "..." : row.name;
+				Texthook::Draw(left, (rowY += 12), None, 6, White, "%s", label.c_str());
+				if (row.available)
+					Texthook::Draw(second, rowY, None, 6, White, "%.2f%% / %u%%",
+						row.values.chanceBP / 100.0, row.values.multiplier);
+				else
+					Texthook::Draw(second, rowY, None, 6, White, "N/A");
+			}
+		};
+		if (side)
+		{
+			int sideX = App.general.statsOnRight.value ? xPos : baseX + baseWidth + gap;
+			int sideHeight = 26 + extraHeight;
+			RECT critRect = { sideX, static_cast<LONG>(GetY()), sideX + critWidth, static_cast<LONG>(GetY()) + sideHeight };
+			Boxhook::Draw(sideX, GetY(), critWidth, sideHeight, White, Drawing::BTBlack);
+			Framehook::DrawRectStub(&critRect);
+			int critY = GetY() - 8;
+			drawCrit(sideX + 5, sideX + 5 + critWidth / 2, critY);
+		}
 
 		Texthook::Draw(column1,
 			(y += 8),
@@ -392,7 +442,6 @@ void StatsDisplay::OnDraw()
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_SPIRIT, 0)),
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAXSPIRIT, 0)));
 
-		BnetData* pData = (*p_D2LAUNCH_BnData);
 		int       xPacMultiplier = pData->nCharFlags & PLAYER_TYPE_EXPANSION ? 2 : 1;
 		int       resPenalty[3] = { RES_PENALTY_CLS_NORM, RES_PENALTY_CLS_NM, RES_PENALTY_CLS_HELL };
 		int       penalty = resPenalty[D2CLIENT_GetDifficulty()] * xPacMultiplier;
@@ -637,11 +686,7 @@ void StatsDisplay::OnDraw()
 		char szSkillText[255] = "";
 		if (!isMerc)
 		{
-			char rightSkillName[64] = "";
-			Skill* pRightSkill = D2COMMON_10507_UNITS_GetRightSkill(unit);
-			SkillDescTxt* pSkillDescTxt = &(*p_D2COMMON_sgptDataTable)->pSkillDescTxt[pRightSkill->pSkillInfo->wSkillDesc];
-			std::string skillName = UnicodeToAnsi(GetTblEntryByIndex(pSkillDescTxt->wStrName, TBLOFFSET_STRING));
-			sprintf(rightSkillName, "%s", skillName.c_str());
+			std::string rightSkillName = CritPreview::SkillName(skillId);
 
 			Texthook::Draw(column1,
 				(y += 16),
@@ -649,7 +694,7 @@ void StatsDisplay::OnDraw()
 				6,
 				Gold,
 				"Breakpoints (ÿc0%sÿc4):",
-				rightSkillName);
+				rightSkillName.c_str());
 		}
 		else
 		{
@@ -671,13 +716,11 @@ void StatsDisplay::OnDraw()
 		}
 
 
-		auto fcr_key = unit->dwTxtFileNo;
+		auto fcr_key = unit->dwTxtFileNo == MERC_A5B ? MERC_A5 : unit->dwTxtFileNo;
 		fcr_key = D2COMMON_GetUnitState(unit, 139) ? kWolfTxtFileNoAlias : fcr_key;
 		fcr_key = D2COMMON_GetUnitState(unit, 140) ? kBearTxtFileNoAlias : fcr_key;
 
-		auto skillId = !isMerc ? unit->pInfo->pRightSkill->pSkillInfo->wSkillId : 0;
-		auto skillLevel = !isMerc ? unit->pInfo->pRightSkill->skillLevel : 1;
-		SkillsTxt* pSkillsTxt = GetSkillRecord(skillId);
+		SkillsTxt* pSkillsTxt = CritPreview::SkillRecord(skillId);
 
 		// Set Lighting frames FCR
 		switch (skillId) {
@@ -698,12 +741,12 @@ void StatsDisplay::OnDraw()
 			bp_fcr_string);
 
 
-		auto fhr_key = unit->dwTxtFileNo;
+		auto fhr_key = unit->dwTxtFileNo == MERC_A5B ? MERC_A5 : unit->dwTxtFileNo;
 		fhr_key = D2COMMON_GetUnitState(unit, 139) ? kWolfTxtFileNoAlias : fhr_key;
 		fhr_key = D2COMMON_GetUnitState(unit, 140) ? kBearTxtFileNoAlias : fhr_key;
 
 		UnitAny* pLeftWeapon = NULL;
-		pLeftWeapon = D2COMMON_GetLeftHandWeapon(unit->pInventory);
+		pLeftWeapon = unit->pInventory ? D2COMMON_GetLeftHandWeapon(unit->pInventory) : nullptr;
 		auto weapon_type = pLeftWeapon ? GetCurrentWeaponType(pLeftWeapon->dwTxtFileNo) : WeaponType::kAxe;
 
 		if (fhr_key == CLASS_PAL && (weapon_type == WeaponType::kSpear || weapon_type == WeaponType::kStaff))
@@ -745,8 +788,6 @@ void StatsDisplay::OnDraw()
 		}
 
 		int nCrushingBlowEfficiency = 100 + D2COMMON_GetUnitStat(unit, STAT_CRUSHINGBLOW_EFFICIENCY, 0) + GetMasteryStat(unit, STAT_CRUSHINGBLOW_EFFICIENCY, SKILL_TWOHANDMASTERY);
-		int nCriticalStrike = D2COMMON_GetUnitStat(unit, STAT_CRITICALSTRIKE, 0) + D2COMMON_GetUnitStat(unit, STAT_ITEM_CRITICALSTRIKE_CHANCE, 0) + GetMasteryStat(unit, STAT_CRITICALSTRIKE, SKILL_ONEHANDMASTERY) + GetMasteryStat(unit, STAT_CRITICALSTRIKE, SKILL_THROWINGMASTERY) + GetMasteryStat(unit, STAT_CRITICALSTRIKE, SKILL_CLAWANDDAGGERMASTERY);
-		int nCriticalStrikeMultiplier = 200 + D2COMMON_GetUnitStat(unit, STAT_CRITICALSTRIKE_MULTIPLIER, 0) + GetMasteryStat(unit, STAT_CRITICALSTRIKE_MULTIPLIER, SKILL_JAVELINANDSPEARMASTERY);
 		int nPierce = D2COMMON_GetUnitStat(unit, STAT_PIERCINGATTACK, 0) + D2COMMON_GetUnitStat(unit, STAT_PIERCE, 0); //+ GetMasteryStat(unit, STAT_PIERCE, SKILL_THROWINGMASTERY);
 
 		Texthook::Draw(column1,
@@ -765,23 +806,7 @@ void StatsDisplay::OnDraw()
 			L"Open Wounds: ÿc0%d%%/+%d",
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_OPENWOUNDS, 0)),
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DEEP_WOUNDS, 0)) + nOWCharDPS);
-		Texthook::Draw(column1,
-			(y += 16),
-			None,
-			6,
-			Gold,
-			L"Deadly Strike:ÿc0 %d / %d / %d%%",
-			min(static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DEADLYSTRIKE, 0)), min(75 + D2COMMON_GetUnitStat(unit, STAT_MAXDEADLYSTRIKE, 0), 100)),
-			min(75 + D2COMMON_GetUnitStat(unit, STAT_MAXDEADLYSTRIKE, 0), 100),
-			150 + D2COMMON_GetUnitStat(unit, STAT_DEADLYSTRIKE_MULTIPLIER, 0));
-		Texthook::Draw(column2,
-			y,
-			None,
-			6,
-			Gold,
-			L"Critical Strike: ÿc0%d / 75 / %d%%",
-			min(static_cast<int>(nCriticalStrike), 75),
-			nCriticalStrikeMultiplier);
+		if (!side) drawCrit(column1, column2, y);
 		Texthook::Draw(column1,
 			(y += 16),
 			None,
@@ -1047,13 +1072,16 @@ void StatsDisplay::GetBreakpointString(UnitAny* unit,
 void StatsDisplay::GetIASBreakpointString(UnitAny* pUnit,
 	char* bpCharString, int x, int* pY)
 {
-	Skill* pRightSkill = D2COMMON_10507_UNITS_GetRightSkill(pUnit);
+	Skill* pRightSkill = pUnit->pInfo ? D2COMMON_10507_UNITS_GetRightSkill(pUnit) : nullptr;
 	if (!pRightSkill && pUnit->dwType == UNIT_MONSTER)
 	{
 		// Mercenaries
 		if (pUnit->pInfo)
 		{
-			std::set<int> vMercSkills = merc_attack_skills.at(pUnit->dwTxtFileNo);
+			auto mercClass = pUnit->dwTxtFileNo == MERC_A5B ? MERC_A5 : pUnit->dwTxtFileNo;
+			auto mercSkills = merc_attack_skills.find(mercClass);
+			if (mercSkills == merc_attack_skills.end()) return;
+			const auto& vMercSkills = mercSkills->second;
 			pRightSkill = pUnit->pInfo->pFirstSkill;
 
 			if (pUnit->dwTxtFileNo == MERC_A5 &&
@@ -1074,7 +1102,7 @@ void StatsDisplay::GetIASBreakpointString(UnitAny* pUnit,
 		}
 	}
 
-	if (pRightSkill)
+	if (pRightSkill && pRightSkill->pSkillInfo)
 	{
 		int nFrameBonus = 0;
 		int nFrames = 0;
