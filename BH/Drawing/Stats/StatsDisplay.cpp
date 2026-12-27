@@ -63,7 +63,10 @@ namespace
 		{ "Global Skill Quality", 566, ValueKind::Percent },
 		{ "Action Speed", 315, ValueKind::Percent },
 		{ "Skill Buff Effect", 465, ValueKind::Percent },
-		{ "Skill Duration", 303, ValueKind::Percent }
+		{ "Skill Duration", 303, ValueKind::Percent },
+		{ "Magic Find", STAT_MAGICFIND, ValueKind::Percent },
+		{ "Gold Find", STAT_GOLDFIND, ValueKind::Percent },
+		{ "Stash Gold", STAT_GOLDBANK, ValueKind::Count }
 	};
 
 	struct StatPanel
@@ -71,6 +74,11 @@ namespace
 		const char* title;
 		const StatRow* rows;
 		int count;
+
+		int VisibleRows(bool isMerc) const
+		{
+			return count - (isMerc && rows[count - 1].id == STAT_GOLDBANK ? 1 : 0);
+		}
 	};
 	const StatPanel modifierPanels[] = {
 		{ "Damage modifiers", damageRows, _countof(damageRows) },
@@ -86,15 +94,15 @@ namespace
 		Framehook::DrawRectStub(&rect);
 	}
 
-	void DrawModifierPanels(UnitAny* unit, int x, int top, int step)
+	void DrawModifierPanels(UnitAny* unit, bool isMerc, int x, int top, int step)
 	{
 		for (const auto& panel : modifierPanels)
 		{
-			const int height = 16 + (panel.count + 1) * step;
+			const int height = 16 + (panel.VisibleRows(isMerc) + 1) * step;
 			DrawStatsFrame(x, top, height);
 			int rowY = top + 8;
 			Texthook::Draw(x + 6, rowY, None, 6, Gold, "%s", panel.title);
-			for (int i = 0; i < panel.count; ++i)
+			for (int i = 0; i < panel.VisibleRows(isMerc); ++i)
 			{
 				const auto& row = panel.rows[i];
 				const int value = static_cast<int>(D2COMMON_GetUnitStat(unit, row.id, 0));
@@ -322,7 +330,7 @@ StatsDisplay::~StatsDisplay()
 
 void StatsDisplay::LoadConfig()
 {
-	int height = 638; // OnDraw sizes both columns for the current unit and resolution.
+	int height = 654; // OnDraw sizes both columns for the current unit and resolution.
 	customStats.clear();
 
 	for (map<string, string>::iterator it = App.screen.additionalStats.values.begin(); it != App.screen.additionalStats.values.end(); it++)
@@ -447,14 +455,14 @@ void StatsDisplay::OnDraw()
 		const int attackRows = static_cast<int>(critRows.size());
 		const int attackHeight = enumerateAttacks ? 26 + 12 * attackRows + kStatsGap : 0;
 		int panelRows = 0;
-		for (const auto& panel : modifierPanels) panelRows += panel.count + 1;
+		for (const auto& panel : modifierPanels) panelRows += panel.VisibleRows(isMerc) + 1;
 		const int fixedSide = attackHeight
 			+ (16 + kStatsGap) * static_cast<int>(_countof(modifierPanels)) - kStatsGap;
-		const int panelStep = max(10, min(16, (available - fixedSide) / panelRows));
+		const int panelStep = max(9, min(16, (available - fixedSide) / panelRows));
 		const int sideHeight = fixedSide + panelRows * panelStep;
 
 		// Reserve space for section gaps, two IAS continuation lines and the footer.
-		const int baseRows = 32 - (isMerc ? 1 : 0) + (enumerateAttacks ? 0 : 1)
+		const int baseRows = 33 + (enumerateAttacks ? 0 : 1)
 			+ static_cast<int>(customStats.size());
 		const int fixedBase = 8 * 8 + 16 + 14 + 4 + (customStats.empty() ? 0 : 8)
 			+ (enumerateAttacks ? 0 : 12 * attackRows);
@@ -490,7 +498,7 @@ void StatsDisplay::OnDraw()
 			int critY = top + 8 - rowStep;
 			drawCrit(sideX + 5, sideX + 5 + kStatsWidth / 2, critY);
 		}
-		DrawModifierPanels(unit, sideX, top + attackHeight, panelStep);
+		DrawModifierPanels(unit, isMerc, sideX, top + attackHeight, panelStep);
 
 		Texthook::Draw(column1,
 			(y += 8),
@@ -592,6 +600,21 @@ void StatsDisplay::OnDraw()
 			pMax,
 			(100 - penalty - pLengthReduce)
 		);
+		// Physical and magic have no difficulty penalty. Keep overstack visible.
+		// Player caps follow ProjectDiablo's special area rules. Owned hirelings
+		// use a fixed 90 ceiling in the monster branch.
+		const bool restricted = map_id == 157 || map_id == 159 || map_id == 166;
+		const int ceiling = restricted ? (difficulty == 0 ? 75 : 80) : MAX_PLAYER_RESISTANCE;
+		const int physMax = isMerc ? MAX_PLAYER_RESISTANCE :
+			min(ceiling, 75 + static_cast<int>(D2COMMON_GetUnitStat(unit, 472, 0)));
+		const int magicMax = isMerc ? MAX_PLAYER_RESISTANCE :
+			min(ceiling, 75 + static_cast<int>(D2COMMON_GetUnitStat(unit, 38, 0)));
+		Texthook::Draw(column1, (y += rowStep), None, 6, Gold,
+			L"Physical Resist:ÿc7 %d ÿc0/ %d",
+			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DMGREDUCTIONPCT, 0)), physMax);
+		Texthook::Draw(column1, (y += rowStep), None, 6, Gold,
+			L"Magic Resist:ÿc8 %d ÿc0/ %d",
+			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICDMGREDUCTIONPCT, 0)), magicMax);
 		Texthook::Draw(column1,
 			(y += rowStep),
 			None,
@@ -615,7 +638,7 @@ void StatsDisplay::OnDraw()
 			None,
 			6,
 			Red,
-			L"ÿc4Absorption: ÿc1%dÿc0/ÿc1%d%c ÿc3%dÿc0/ÿc3%d%c ÿc9%dÿc0/ÿc9%d%c ÿc8%dÿc0/ÿc8%d%c",
+			L"ÿc4Elemental Absorption: ÿc1%dÿc0/ÿc1%d%c ÿc3%dÿc0/ÿc3%d%c ÿc9%dÿc0/ÿc9%d%c ÿc8%dÿc0/ÿc8%d%c",
 			fAbsorb,
 			fAbsorbPct,
 			'%',
@@ -635,22 +658,12 @@ void StatsDisplay::OnDraw()
 			static_cast<int>(D2COMMON_GetUnitStat(unit, 473, 0)),
 			static_cast<int>(D2COMMON_GetUnitStat(unit, 474, 0)));
 
-		int dmgReduction = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DMGREDUCTION, 0));
-		int dmgReductionPct = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DMGREDUCTIONPCT, 0));
-		int magReduction = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICDMGREDUCTION, 0));
-		int magReductionPct = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICDMGREDUCTIONPCT, 0));
-		Texthook::Draw(column1,
-			(y += rowStep),
-			None,
-			6,
-			Tan,
-			L"ÿc4Damage Reduction: ÿc7%dÿc0/ÿc7%d%c ÿc8%dÿc0/ÿc8%d%c",
-			dmgReduction,
-			dmgReductionPct,
-			'%',
-			magReduction,
-			magReductionPct,
-			'%');
+		Texthook::Draw(column1, (y += rowStep), None, 6, Gold,
+			L"Flat Physical Reduction:ÿc7 %d",
+			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DMGREDUCTION, 0)));
+		Texthook::Draw(column1, (y += rowStep), None, 6, Gold,
+			L"Flat Magic Reduction:ÿc8 %d",
+			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICDMGREDUCTION, 0)));
 		Texthook::Draw(column1,
 			(y += rowStep),
 			None,
@@ -1024,37 +1037,6 @@ void StatsDisplay::OnDraw()
 			static_cast<int>(minPoison / 256.0 * poisonLength),
 			static_cast<int>(maxPoison / 256.0 * poisonLength),
 			poisonLength / 25.0);
-
-		Texthook::Draw(column1,
-			(y += rowStep),
-			None,
-			6,
-			Gold,
-			L"Magic Find:ÿc3 %d",
-			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICFIND, 0))
-		);
-		Texthook::Draw(column2,
-			y,
-			None,
-			6,
-			Gold,
-			L"Gold Find:ÿc9 %d",
-			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_GOLDFIND, 0)));
-
-		if (!isMerc)
-		{
-			Texthook::Draw(column1,
-				(y += rowStep),
-				None,
-				6,
-				Gold,
-				L"Stash Gold:ÿc9 %d",
-				static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_GOLDBANK, 0)));
-		}
-
-		//int cowKingKilled = D2COMMON_GetQuestFlag(D2CLIENT_GetQuestInfo(), 4, 10);
-		//Texthook::Draw(column2, y, None, 6, Gold,
-		//		L"Cow King:ÿc0 %s", cowKingKilled ? L"killed" : L"alive");
 
 		if (customStats.size() > 0)
 		{
