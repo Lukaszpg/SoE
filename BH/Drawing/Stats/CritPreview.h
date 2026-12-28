@@ -22,7 +22,9 @@ namespace CritPreview
     // No chance, multiplier, attack category, or DoT flags are stored here.
     struct Route { int skill, missile; };
     static const Route routes[] = {
-        {0,-2},{1,-1},{2,1},{4,1},{5,-2},
+        // Throw and Left Hand Throw get their projectile category from Skills.txt.
+        // Query the skill itself so a placeholder javelin cannot veto the preview.
+        {0,-2},{1,-1},{2,-1},{4,-1},{5,-2},
         {6,27},{7,12},{10,-1},{11,40},{12,213},{14,-1},{15,38},
         {16,41},{20,205},{21,28},{22,1091},{24,-1},{25,43},
         {26,683},{27,85},{28,-3},{30,-1},{31,87},{32,-3},{34,-1},{35,206},
