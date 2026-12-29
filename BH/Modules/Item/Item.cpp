@@ -2117,6 +2117,8 @@ __declspec(dllexport)void __stdcall BHOnProperties(wchar_t* wTxt)
 	}
 }
 
+static void BuildItemProperty(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam, bool groupedDamage);
+
 __declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuild(UnitAny* pItem, DamageStats* pDmgStats, int nStat, wchar_t* wOut) {
 	wchar_t newDesc[128];
 
@@ -2250,7 +2252,7 @@ __declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuild(UnitAny* pItem, Dam
 	if (newDesc[wcslen(newDesc) - 1] == L'\n')
 		newDesc[wcslen(newDesc) - 1] = L'\0';
 
-	BHOnPropertyBuild(newDesc, nStat, pItem, 0);
+	BuildItemProperty(newDesc, nStat, pItem, 0, true);
 	// Beside this add-on the function is almost 1:1 copy of Blizzard's one -->
 	wcscat_s(wOut, 1024, newDesc);
 	wcscat_s(wOut, 1024, L"\n");
@@ -2308,7 +2310,140 @@ static void AppendPropertyIndicators(wchar_t* out, TextColor color, int count)
 		wcscpy_s(out + length, capacity - length, suffix.c_str());
 }
 
+// ProjectDiablo 0.0.151 multiplier rules. Test eligibility, not whether a
+// roll changed the displayed number. Keep these ranges in sync with .vvo.
+static bool IsMultiplierScalar(int stat)
+{
+	static constexpr int ranges[][2] = {
+		{0,3}, {7,7}, {9,9}, {11,11}, {16,24}, {27,28}, {31,46}, {48,55},
+		{57,58}, {60,63}, {74,74}, {76,80}, {85,87}, {89,89}, {91,91},
+		{93,93}, {96,96}, {99,99}, {102,102}, {105,105}, {109,111},
+		{114,114}, {116,116}, {119,124}, {127,128}, {134,139}, {141,150},
+		{154,154}, {156,156}, {192,193}, {210,210}, {241,241}, {256,258},
+		{261,268}, {271,271}, {292,292}, {303,308}, {315,317}, {329,336},
+		{357,358}, {423,425}, {444,444}, {459,459}, {461,466}, {470,470},
+		{472,476}, {478,478}, {483,483}, {492,492}, {501,501}, {504,504},
+		{509,509}, {512,514}, {518,521}, {523,525}, {527,528}, {537,556},
+		{566,566}
+	};
+	for (const auto& range : ranges) {
+		if (stat < range[0]) return false;
+		if (stat <= range[1]) return true;
+	}
+	return false;
+}
+
+static int MultiplierValue(const StatList* list, int stat, int layer)
+{
+	for (int i = 0; i < list->wStatCount1; ++i) {
+		const Stat& entry = list->pStat[i];
+		if (entry.wStatIndex == stat && entry.wSubIndex == layer)
+			return static_cast<int>(entry.dwStatValue);
+	}
+	return 0;
+}
+
+static bool HasMultiplierOutcome(const StatList* stats)
+{
+	bool corrupted = false, multiplier = false;
+	for (int i = 0; i < stats->wSetStatCount; ++i) {
+		const Stat& entry = stats->pSetStat[i];
+		if (entry.wSubIndex != 0) continue;
+		if (entry.wStatIndex == STAT_CORRUPTED) corrupted = entry.dwStatValue == 1;
+		if (entry.wStatIndex == 361) multiplier = entry.dwStatValue == 1001;
+	}
+	return corrupted && multiplier;
+}
+
+static bool IsMultiplierProperty(UnitAny* item, int stat, int layer, bool groupedDamage)
+{
+	// Use the same intrinsic magic list as the cube. The aggregate omits
+	// weapon ED and can include socket contents and conditional set bonuses.
+	const StatList* mods = nullptr;
+	const StatList* chains[] = {item->pStats->pNext, item->pStats->pSetList};
+	for (const StatList* list : chains) {
+		int remaining = 32;
+		for (; list && remaining > 0; list = list->pPrevLink, --remaining) {
+			// _2[0] is the state ID at +0x14.
+			if (list->dwFlags != 0x40 || list->_2[0] != 0) continue;
+			if (mods && mods != list) return false;
+			mods = list;
+		}
+	}
+	if (!mods || !mods->pStat || mods->wStatCount1 > mods->wnSize)
+		return false;
+
+	// Grouped damage is drawn once, sometimes under only one endpoint.
+	if (groupedDamage && stat >= 21 && stat <= 24)
+		return MultiplierValue(mods, 21, 0) || MultiplierValue(mods, 22, 0) ||
+			MultiplierValue(mods, 23, 0) || MultiplierValue(mods, 24, 0);
+	if (stat == 17 || stat == 18)
+		return MultiplierValue(mods, 17, 0) || MultiplierValue(mods, 18, 0);
+	if (stat == 48 || stat == 50 || stat == 52 || stat == 54 || stat == 57)
+		return MultiplierValue(mods, stat, 0) || MultiplierValue(mods, stat + 1, 0);
+
+	const int displayed = stat;
+	const int value = MultiplierValue(mods, stat, layer);
+	if (!value) return false;
+	if (layer == 0 && IsMultiplierScalar(stat)) return true;
+
+	// Display proxies must have a matching source on this item.
+	switch (stat) {
+	case 260: stat = 191; break;
+	case 288: stat = 200; break;
+	case 294: stat = 198; break;
+	case 482: stat = 151; break;
+	case 526: stat = 196; break;
+	}
+	if (stat >= 362 && stat <= 366) {
+		static constexpr int elements[] = {4, 1, 2, 5, 3};
+		const int element = elements[stat - 362];
+		return (!layer || layer == element) &&
+			MultiplierValue(mods, 126, element) == value &&
+			!MultiplierValue(mods, stat, layer ? 0 : element);
+	}
+	if (displayed != stat && MultiplierValue(mods, stat, layer) != value) return false;
+
+	const bool proc = (stat >= 195 && stat <= 198) ||
+		(stat >= 200 && stat <= 203) || stat == 205;
+	if (item->pItemData->dwQuality == ITEM_QUALITY_UNIQUE &&
+		(stat == 83 || stat == 97 || stat == 107 || proc)) {
+		const auto* txt = D2COMMON_GetItemText(item->dwTxtFileNo);
+		if (!txt) return false;
+		const char* code = txt->szCode;
+		if (stat == 83 && (!memcmp(code, "cm2 ", 4) || !memcmp(code, "uap ", 4) || !memcmp(code, "uts ", 4)))
+			return false;
+		if (stat == 107 && !memcmp(code, "drd ", 4)) return false;
+		if (stat != 83 && !memcmp(code, "uui ", 4)) return false;
+	}
+	// The low six bits carry the proc level. For cast on crit (203)
+	// only the level rolls, never the cooldown stored in value.
+	if (proc) {
+		if (value <= 0 || !(layer & 63)) return false;
+		const int proxy = stat == 196 ? 526 : stat == 198 ? 294 : stat == 200 ? 288 : 0;
+		const int paired = proxy ? MultiplierValue(mods, proxy, layer) : 0;
+		return !paired || paired == value;
+	}
+	switch (stat) {
+	case 83: case 97: case 107: case 179: case 180: case 188:
+	case 253: case 295: case 297: case 302:
+		return true;
+	case 460: return !MultiplierValue(mods, 485, 0);
+	case 118: return !layer && value == 1;
+	case 151: return value > 0;
+	case 191: return value > 0 && MultiplierValue(mods, 260, layer) == value;
+	case 530: case 531: case 532: case 533: case 534:
+		return value > 0 && value <= 100 && layer >= 256 && layer < 16384 && (layer & 255);
+	default: return false;
+	}
+}
+
 __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam)
+{
+	BuildItemProperty(wOut, nStat, pItem, nStatParam, false);
+}
+
+static void BuildItemProperty(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam, bool groupedDamage)
 {
 	if (!wOut || !pItem || pItem->dwType != UNIT_ITEM || !pItem->pStats || !pItem->pItemData)
 		return;
@@ -2321,8 +2456,11 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 	const int first = ItemGetCorruptor(pItem, STAT_CORRUPTED);
 	const int second = ItemGetCorruptor(pItem, SoECorruption::TwiceCorruptedStat);
 
+	const bool primary = first == -1
+		? HasMultiplierOutcome(pItem->pStats) && IsMultiplierProperty(pItem, nStat, nStatParam, groupedDamage)
+		: IsSoECorruptionStat(category, nStat, first, true);
 	const int corruptionCount =
-		(IsSoECorruptionStat(category, nStat, first, true) ? 1 : 0) +
+		(primary ? 1 : 0) +
 		(IsSoECorruptionStat(category, nStat, second, false) ? 1 : 0);
 
 	AppendPropertyIndicators(wOut, TextColor::Red, corruptionCount);
