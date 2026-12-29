@@ -324,6 +324,7 @@ void ScreenInfo::OnAutomapDraw()
 		{"AREALEVEL", szAreaLevel}
 	};
 
+	bool difficultyShown = false;
 	for (vector<string>::iterator it = App.screen.automapInfo.values.begin(); it < App.screen.automapInfo.values.end(); it++)
 	{
 		string key;
@@ -341,6 +342,19 @@ void ScreenInfo::OnAutomapDraw()
 		{
 			Texthook::Draw(*p_D2CLIENT_ScreenSizeX - 10, y, Right, 0, Gold, "%s", key.c_str());
 			y += 16;
+
+			if (!difficultyShown && it->find("%GAMEDIFF%") != string::npos)
+			{
+				difficultyShown = true;
+				// The Damnation profile loads Orb of Chance (item code "oroc").
+				const DWORD orbOfChance = 0x636F726F;
+				int itemId = 0;
+				if (D2COMMON_GetItemTextFromItemCode(orbOfChance, &itemId))
+				{
+					Texthook::Draw(*p_D2CLIENT_ScreenSizeX - 10, y, Right, 0, Red, "%s", "Damnation");
+					y += 16;
+				}
+			}
 		}
 	}
 
