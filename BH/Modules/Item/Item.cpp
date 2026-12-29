@@ -2393,6 +2393,10 @@ static void BuildItemProperty(wchar_t* wOut, int nStat, UnitAny* pItem, int nSta
 		return;
 	}
 
+	auto* tables = p_D2COMMON_sgptDataTable ? *p_D2COMMON_sgptDataTable : nullptr;
+	if (!tables || !tables->pPropertiesTxt)
+		return;
+
 	ItemsTxtStat* stat = nullptr;
 	ItemsTxtStat* all_stat = nullptr; // Stat for common modifer like all-res, all-stats
 	ItemsTxtStat* max_elem_stat = nullptr; // Stat for ranged min/max stats
@@ -2401,9 +2405,10 @@ static void BuildItemProperty(wchar_t* wOut, int nStat, UnitAny* pItem, int nSta
 	switch (pItem->pItemData->dwQuality) {
 	case ITEM_QUALITY_SET:
 	{
-		SetItemsTxt* pTxt = &(*p_D2COMMON_sgptDataTable)->pSetItemsTxt[pItem->pItemData->dwFileIndex];
-		if (!pTxt)
-			break;
+		const DWORD row = pItem->pItemData->dwFileIndex;
+		if (!tables->pSetItemsTxt || row >= tables->dwSetItemsRecs)
+			return;
+		SetItemsTxt* pTxt = &tables->pSetItemsTxt[row];
 		stat = GetItemsTxtStatByMod(pTxt->hStats, 9 + 10, nStat, nStatParam);
 		if (stat) {
 			all_stat = GetAllStatModifier(pTxt->hStats, 9 + 10, nStat, stat);
@@ -2414,10 +2419,10 @@ static void BuildItemProperty(wchar_t* wOut, int nStat, UnitAny* pItem, int nSta
 	case ITEM_QUALITY_UNIQUE:
 	{
 		if (pItem->pItemData->dwQuality == ITEM_QUALITY_UNIQUE) {
-			UniqueItemsTxt* pTxt = &(*p_D2COMMON_sgptDataTable)->pUniqueItemsTxt[pItem->pItemData->dwFileIndex];
-			if (!pTxt) {
-				break;
-			}
+			const DWORD row = pItem->pItemData->dwFileIndex;
+			if (!tables->pUniqueItemsTxt || row >= tables->dwUniqItemsRecs)
+				return;
+			UniqueItemsTxt* pTxt = &tables->pUniqueItemsTxt[row];
 			stat = GetItemsTxtStatByMod(pTxt->hStats, 12, nStat, nStatParam);
 
 			if (stat != nullptr) {
@@ -2989,6 +2994,15 @@ static void BuildItemProperty(wchar_t* wOut, int nStat, UnitAny* pItem, int nSta
 }
 #endif
 
+static const PropertiesTxt* GetRangeProperty(DWORD index)
+{
+	auto* tables = p_D2COMMON_sgptDataTable ? *p_D2COMMON_sgptDataTable : nullptr;
+	if (!tables || !tables->pPropertiesTxt || index >= tables->dwProportiesRecs)
+		return nullptr;
+
+	return &tables->pPropertiesTxt[index];
+}
+
 /*
 	Search mod used in MagicPrefix.txt, UniqueItemsTxt, RunesTxt, etc. (index from Properties.txt) by ItemStatCost.txt stat index
 	@param nStatParam - param column for property (skill id etc)
@@ -3003,21 +3017,15 @@ ItemsTxtStat* GetItemsTxtStatByMod(ItemsTxtStat* pStats, int nStats, int nStat, 
 	{
 		return nullptr;
 	}
-	for (int i = 0; i < nStats; ++i) {
-		try {
-			IsBadReadPtr(pStats, sizeof(ItemsTxtStat));
-		}
-		catch (...) {
-			return nullptr;
-		}
+	// Range callers supply 3, 7, 12 or 19 contiguous modifier records.
+	if (!pStats || nStats <= 0 || nStats > 19 ||
+		IsBadReadPtr(pStats, sizeof(ItemsTxtStat) * nStats))
+		return nullptr;
 
-		if (pStats[i].dwProp == 0xffffffff || pStats[i].dwProp > (*p_D2COMMON_sgptDataTable)->dwProportiesRecs) {
+	for (int i = 0; i < nStats; ++i) {
+		const auto* pProp = GetRangeProperty(pStats[i].dwProp);
+		if (!pProp)
 			break;
-		}
-		PropertiesTxt* pProp = &(*p_D2COMMON_sgptDataTable)->pPropertiesTxt[pStats[i].dwProp];
-		if (pProp == nullptr) {
-			break;
-		}
 
 		if (pProp->wStat[0] == 0xFFFF && pProp->nFunc[0] == 7 && (nStat == STAT_ENHANCEDDAMAGE || nStat == STAT_ENHANCEDMINIMUMDAMAGE || nStat == STAT_ENHANCEDMAXIMUMDAMAGE ||
 			nStat == STAT_MAXENHANCEDDMGPERTIME || nStat == STAT_MAXENHANCEDDMGPERLEVEL)) {
@@ -3070,10 +3078,9 @@ ItemsTxtStat* GetAllStatModifier(ItemsTxtStat* pStats, int nStats, int nStat, It
 		if (pStats[i].dwProp == pOrigin->dwProp)
 			continue;
 
-		PropertiesTxt* pProp = &(*p_D2COMMON_sgptDataTable)->pPropertiesTxt[pStats[i].dwProp];
-		if (pProp == nullptr) {
+		const auto* pProp = GetRangeProperty(pStats[i].dwProp);
+		if (!pProp)
 			break;
-		}
 
 		for (int j = 0; j < 7; ++j) {
 			if (pProp->wStat[j] == 0xFFFF) {
@@ -3100,10 +3107,9 @@ ItemsTxtStat* GetMaxElemStatFromMin(ItemsTxtStat* pStats, int nStats, int nStat,
 		if (pStats[i].dwProp == pOrigin->dwProp)
 			continue;
 
-		PropertiesTxt* pProp = &(*p_D2COMMON_sgptDataTable)->pPropertiesTxt[pStats[i].dwProp];
-		if (pProp == nullptr) {
+		const auto* pProp = GetRangeProperty(pStats[i].dwProp);
+		if (!pProp)
 			break;
-		}
 
 		for (int j = 0; j < 7; ++j) {
 			if (pProp->wProp != 28 && pProp->wStat[j] == 0xFFFF) {
