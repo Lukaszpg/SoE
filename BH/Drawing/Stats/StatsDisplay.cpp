@@ -17,6 +17,118 @@
 
 using namespace Drawing;
 
+namespace
+{
+	const int kStatsWidth = 300;
+	const int kStatsGap = 4;
+	const int kStatsTotalWidth = 2 * kStatsWidth + kStatsGap;
+
+	// Layer-zero ItemStatCost values. The maximums are modifiers too.
+	// Skill-specific base values and caps do not belong in this view.
+	enum class ValueKind { Count, Percent, Pair, CrushingBlow, OpenWounds };
+	struct StatRow
+	{
+		const char* label;
+		int id;
+		ValueKind kind;
+		int maximum = 0;
+	};
+
+	const StatRow damageRows[] = {
+		{ "Crushing Blow", STAT_CRUSHINGBLOW, ValueKind::CrushingBlow },
+		{ "Open Wounds", STAT_OPENWOUNDS, ValueKind::OpenWounds },
+		{ "Open Wounds Stacks", 527, ValueKind::Count },
+		{ "Faster Poison", 521, ValueKind::Percent },
+		{ "Faster Open Wounds", 528, ValueKind::Percent },
+		{ "Damage Over Time Multiplier", 520, ValueKind::Percent },
+		{ "Projectile Attack Damage Multiplier", 518, ValueKind::Percent },
+		{ "Melee Attack Damage Multiplier", 519, ValueKind::Percent }
+	};
+	const StatRow skillRows[] = {
+		{ "Attack Projectiles", 316, ValueKind::Pair, 261 },
+		{ "Spell Projectiles", 317, ValueKind::Pair, 262 },
+		{ "Attack Strikes", 492, ValueKind::Pair, 271 },
+		{ "Skill AoE", 263, ValueKind::Percent },
+		{ "Curse Effect", 265, ValueKind::Percent },
+		{ "Aura Effect", 264, ValueKind::Percent },
+		{ "Skill Frequency", 267, ValueKind::Percent }
+	};
+	const StatRow chargeRows[] = {
+		{ "Max Power Charges", 460, ValueKind::Count },
+		{ "Max Frenzy Charges", 253, ValueKind::Count },
+		{ "Max Endurance Charges", 302, ValueKind::Count },
+		{ "Charge Duration", 558, ValueKind::Percent }
+	};
+	const StatRow miscRows[] = {
+		{ "Max Rage", 466, ValueKind::Count },
+		{ "Trigger Cooldown Recovery", 579, ValueKind::Percent },
+		{ "Global Skill Quality", 566, ValueKind::Percent },
+		{ "Action Speed", 315, ValueKind::Percent },
+		{ "Skill Buff Effect", 465, ValueKind::Percent },
+		{ "Skill Duration", 303, ValueKind::Percent },
+		{ "Magic Find", STAT_MAGICFIND, ValueKind::Percent },
+		{ "Gold Find", STAT_GOLDFIND, ValueKind::Percent },
+		{ "Stash Gold", STAT_GOLDBANK, ValueKind::Count }
+	};
+
+	struct StatPanel
+	{
+		const char* title;
+		const StatRow* rows;
+		int count;
+
+		int VisibleRows(bool isMerc) const
+		{
+			return count - (isMerc && rows[count - 1].id == STAT_GOLDBANK ? 1 : 0);
+		}
+	};
+	const StatPanel modifierPanels[] = {
+		{ "Damage modifiers", damageRows, _countof(damageRows) },
+		{ "Skill modifiers", skillRows, _countof(skillRows) },
+		{ "Charges", chargeRows, _countof(chargeRows) },
+		{ "Misc", miscRows, _countof(miscRows) }
+	};
+
+	void DrawStatsFrame(int x, int y, int height)
+	{
+		RECT rect = { x, y, x + kStatsWidth, y + height };
+		Boxhook::Draw(x, y, kStatsWidth, height, White, Drawing::BTBlack);
+		Framehook::DrawRectStub(&rect);
+	}
+
+	void DrawModifierPanels(UnitAny* unit, bool isMerc, int x, int top, int step,
+		int crushingBonus, int crushingEfficiency, int woundsDps)
+	{
+		for (const auto& panel : modifierPanels)
+		{
+			const int height = 16 + (panel.VisibleRows(isMerc) + 1) * step;
+			DrawStatsFrame(x, top, height);
+			int rowY = top + 8;
+			Texthook::Draw(x + 6, rowY, None, 6, Gold, "%s", panel.title);
+			for (int i = 0; i < panel.VisibleRows(isMerc); ++i)
+			{
+				const auto& row = panel.rows[i];
+				const int value = static_cast<int>(D2COMMON_GetUnitStat(unit, row.id, 0));
+				rowY += step;
+				Texthook::Draw(x + 6, rowY, None, 6, Gold, "%s:", row.label);
+				const int right = x + kStatsWidth - 6;
+				if (row.kind == ValueKind::CrushingBlow)
+					Texthook::Draw(right, rowY, Right, 6, White, "%d%% / %d%%",
+						value + crushingBonus, crushingEfficiency);
+				else if (row.kind == ValueKind::OpenWounds)
+					Texthook::Draw(right, rowY, Right, 6, White, "%d%% / %+d", value, woundsDps);
+				else if (row.kind == ValueKind::Pair)
+					Texthook::Draw(right, rowY, Right, 6, White, "%d / %d", value,
+						static_cast<int>(D2COMMON_GetUnitStat(unit, row.maximum, 0)));
+				else
+					Texthook::Draw(right, rowY, Right, 6, White,
+						row.kind == ValueKind::Percent ? "%d%%" : "%d", value);
+			}
+			top += height + kStatsGap;
+		}
+	}
+}
+
 const int kWolfTxtFileNoAlias = 139;
 const int kBearTxtFileNoAlias = 140;
 const int kDruidOneHandFHRAlias = 141;
@@ -200,7 +312,7 @@ StatsDisplay* StatsDisplay::display;
 StatsDisplay::StatsDisplay(std::string name)
 {
 	int yPos = 10;
-	int width = 300;
+	int width = kStatsTotalWidth;
 
 	InitializeCriticalSection(&crit);
 	SetY(yPos);
@@ -226,7 +338,7 @@ StatsDisplay::~StatsDisplay()
 
 void StatsDisplay::LoadConfig()
 {
-	int height = 342 + 8 * 7 + 16 * 11; // Includes the SoE Spirit row.
+	int height = 638; // OnDraw sizes both columns for the current unit and resolution.
 	customStats.clear();
 
 	for (map<string, string>::iterator it = App.screen.additionalStats.values.begin(); it != App.screen.additionalStats.values.end(); it++)
@@ -253,9 +365,9 @@ void StatsDisplay::LoadConfig()
 	}
 	if (customStats.size() > 0) { height += (customStats.size() * 16) + 8; }
 
-	int xPos = App.general.statsOnRight.value ? *p_D2CLIENT_ScreenSizeX - 10 - 300 : 10;
+	int xPos = App.general.statsOnRight.value ? *p_D2CLIENT_ScreenSizeX - 10 - kStatsTotalWidth : 10;
 	SetX(xPos);
-	SetXSize(300);
+	SetXSize(kStatsTotalWidth);
 	SetYSize(height);
 }
 
@@ -338,44 +450,50 @@ void StatsDisplay::OnDraw()
 		bool expansion = (pData->nCharFlags & PLAYER_TYPE_EXPANSION) != 0;
 		auto critRows = isMerc ? CritPreview::Mercenary(unit, expansion) : CritPreview::Player(unit, skillId);
 
-		// Keep the familiar base panel. On short screens, a multi-row critical
-		// section moves to an adjacent panel instead of clipping the other stats.
-		const int baseWidth = 300, critWidth = 300, gap = 4;
-		const int baseHeight = 342 + 8 * 7 + 16 * 11 + (customStats.empty() ? 0 : static_cast<int>(customStats.size()) * 16 + 8);
-		const int extraHeight = 12 * static_cast<int>(critRows.size());
+		// Keep the base column on the left even when the group docks on the right.
 		const int screenWidth = *p_D2CLIENT_ScreenSizeX;
-		const int screenHeight = Hook::GetScreenHeight();
-		bool side = static_cast<int>(GetY()) + baseHeight + extraHeight > screenHeight
-			&& screenWidth >= baseWidth + critWidth + gap + 20;
-		int totalWidth = baseWidth + (side ? critWidth + gap : 0);
-		int xPos = App.general.statsOnRight.value ? screenWidth - 10 - totalWidth : 10;
-		SetX(xPos);
-		SetXSize(totalWidth);
-		// Use a fresh height for every draw (also when switching merc/player).
-		SetYSize(min(baseHeight + (side ? 0 : extraHeight), screenHeight - static_cast<int>(GetY())));
-		int baseX = xPos + (side && App.general.statsOnRight.value ? critWidth + gap : 0);
-		int column1 = baseX + 5;
-		int column2 = column1 + baseWidth / 2;
+		const int top = static_cast<int>(GetY());
+		const int available = static_cast<int>(Hook::GetScreenHeight()) - top - 4;
+		const int baseX = App.general.statsOnRight.value ? screenWidth - 10 - kStatsTotalWidth : 10;
+		const int sideX = baseX + kStatsWidth + kStatsGap;
+		const int column1 = baseX + 5;
+		const int column2 = column1 + kStatsWidth / 2;
+
+		const bool enumerateAttacks = isMerc || critRows.size() > 1;
+		const int attackRows = static_cast<int>(critRows.size());
+		const int attackStep = available < 480 ? 10 : 12;
+		const int attackHeight = enumerateAttacks ? 26 + attackStep * attackRows + kStatsGap : 0;
+		int panelRows = 0;
+		for (const auto& panel : modifierPanels) panelRows += panel.VisibleRows(isMerc) + 1;
+		const int fixedSide = attackHeight
+			+ (16 + kStatsGap) * static_cast<int>(_countof(modifierPanels)) - kStatsGap;
+		const int panelStep = max(9, min(16, (available - fixedSide) / panelRows));
+		const int sideHeight = fixedSide + panelRows * panelStep;
+
+		// Reserve space for section gaps, two IAS continuation lines and the footer.
+		const int baseRows = 32 + (enumerateAttacks ? 0 : 1)
+			+ static_cast<int>(customStats.size());
+		const int fixedBase = 8 * 8 + 16 + 14 + 4 + (customStats.empty() ? 0 : 8)
+			+ (enumerateAttacks ? 0 : attackStep * attackRows);
+		const int rowStep = max(10, min(16, (available - fixedBase) / baseRows));
+		const int baseHeight = min(available, fixedBase + rowStep * baseRows);
+		SetX(baseX);
+		SetXSize(kStatsTotalWidth);
+		SetYSize(min(available, max(baseHeight, sideHeight)));
 
 		for (std::list<Hook*>::iterator it = Hooks.begin(); it != Hooks.end(); ++it)
 			(*it)->OnDraw();
 
 		int y = GetY();
-		RECT pRect;
-		pRect.left = baseX;
-		pRect.top = y;
-		pRect.right = baseX + baseWidth;
-		pRect.bottom = y + GetYSize();
-		Boxhook::Draw(baseX, GetY(), baseWidth, GetYSize(), White, Drawing::BTBlack);
-		Framehook::DrawRectStub(&pRect);
+		DrawStatsFrame(baseX, top, baseHeight);
 
 		auto drawCrit = [&](int left, int second, int& rowY) {
-			Texthook::Draw(left, (rowY += 16), None, 6, Gold, "Critical Strike:");
+			Texthook::Draw(left, (rowY += rowStep), None, 6, Gold, "Critical Strike:");
 			Texthook::Draw(second, rowY, None, 6, Gold, "Chance / Mult.");
 			for (const auto& row : critRows)
 			{
 				std::string label = row.name.size() > 25 ? row.name.substr(0, 22) + "..." : row.name;
-				Texthook::Draw(left, (rowY += 12), None, 6, White, "%s", label.c_str());
+				Texthook::Draw(left, (rowY += attackStep), None, 6, White, "%s", label.c_str());
 				if (row.available)
 					Texthook::Draw(second, rowY, None, 6, White, "%.2f%% / %u%%",
 						row.values.chanceBP / 100.0, row.values.multiplier);
@@ -383,15 +501,11 @@ void StatsDisplay::OnDraw()
 					Texthook::Draw(second, rowY, None, 6, White, "N/A");
 			}
 		};
-		if (side)
+		if (enumerateAttacks)
 		{
-			int sideX = App.general.statsOnRight.value ? xPos : baseX + baseWidth + gap;
-			int sideHeight = 26 + extraHeight;
-			RECT critRect = { sideX, static_cast<LONG>(GetY()), sideX + critWidth, static_cast<LONG>(GetY()) + sideHeight };
-			Boxhook::Draw(sideX, GetY(), critWidth, sideHeight, White, Drawing::BTBlack);
-			Framehook::DrawRectStub(&critRect);
-			int critY = GetY() - 8;
-			drawCrit(sideX + 5, sideX + 5 + critWidth / 2, critY);
+			DrawStatsFrame(sideX, top, attackHeight - kStatsGap);
+			int critY = top + 8 - rowStep;
+			drawCrit(sideX + 5, sideX + 5 + kStatsWidth / 2, critY);
 		}
 
 		Texthook::Draw(column1,
@@ -403,7 +517,7 @@ void StatsDisplay::OnDraw()
 			isMerc ? "ÿc;Mercenary" : unit->pPlayerData->szName);
 
 		auto player_level = D2COMMON_GetUnitStat(unit, STAT_LEVEL, 0);
-		Texthook::Draw(pRect.right - 5,
+		Texthook::Draw(baseX + kStatsWidth - 5,
 			y,
 			Right,
 			6,
@@ -420,7 +534,7 @@ void StatsDisplay::OnDraw()
 			xp_percentage = experience_penalty[player_level][act_id] * experience_penalty[player_level][15] / 100.0;
 		}
 
-		Texthook::Draw(pRect.right - 5,
+		Texthook::Draw(baseX + kStatsWidth - 5,
 			y + 12,
 			Right,
 			6,
@@ -432,15 +546,20 @@ void StatsDisplay::OnDraw()
 
 		y += 8;
 
+		y += 4; // Clear the XP line even at the smallest row spacing.
 		// Spirit is an integer resource shared by the player and hireling displays.
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
 			L"Spirit:ÿc0 %d / %d",
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_SPIRIT, 0)),
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAXSPIRIT, 0)));
+
+		Texthook::Draw(column1, (y += rowStep), None, 6, Gold,
+			L"Spirit Efficiency:ÿc0 %d%%",
+			static_cast<int>(D2COMMON_GetUnitStat(unit, 513, 0)));
 
 		int       xPacMultiplier = pData->nCharFlags & PLAYER_TYPE_EXPANSION ? 2 : 1;
 		int       resPenalty[3] = { RES_PENALTY_CLS_NORM, RES_PENALTY_CLS_NM, RES_PENALTY_CLS_HELL };
@@ -454,7 +573,7 @@ void StatsDisplay::OnDraw()
 		int       cbf = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_CANNOTBEFROZEN, 0));
 
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Red,
@@ -462,7 +581,7 @@ void StatsDisplay::OnDraw()
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_FIRERESIST, 0)) + penalty,
 			fMax);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Blue,
@@ -472,7 +591,7 @@ void StatsDisplay::OnDraw()
 			(cbf > 0) ? 0 : (100 - 50 * hfd)
 		);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Yellow,
@@ -480,7 +599,7 @@ void StatsDisplay::OnDraw()
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_LIGHTNINGRESIST, 0)) + penalty,
 			lMax);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -489,8 +608,23 @@ void StatsDisplay::OnDraw()
 			pMax,
 			(100 - penalty - pLengthReduce)
 		);
+		// Physical and magic have no difficulty penalty. Keep overstack visible.
+		// Player caps follow ProjectDiablo's special area rules. Owned hirelings
+		// use a fixed 90 ceiling in the monster branch.
+		const bool restricted = map_id == 157 || map_id == 159 || map_id == 166;
+		const int ceiling = restricted ? (difficulty == 0 ? 75 : 80) : MAX_PLAYER_RESISTANCE;
+		const int physMax = isMerc ? MAX_PLAYER_RESISTANCE :
+			min(ceiling, 75 + static_cast<int>(D2COMMON_GetUnitStat(unit, 472, 0)));
+		const int magicMax = isMerc ? MAX_PLAYER_RESISTANCE :
+			min(ceiling, 75 + static_cast<int>(D2COMMON_GetUnitStat(unit, 38, 0)));
+		Texthook::Draw(column1, (y += rowStep), None, 6, Gold,
+			L"Physical Resist:ÿc7 %d ÿc0/ %d",
+			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DMGREDUCTIONPCT, 0)), physMax);
+		Texthook::Draw(column1, (y += rowStep), None, 6, Gold,
+			L"Magic Resist:ÿc8 %d ÿc0/ %d",
+			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICDMGREDUCTIONPCT, 0)), magicMax);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -508,11 +642,11 @@ void StatsDisplay::OnDraw()
 		int mAbsorb = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICABSORB, 0));
 		int mAbsorbPct = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICABSORBPERCENT, 0));
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Red,
-			L"ÿc4Absorption: ÿc1%dÿc0/ÿc1%d%c ÿc3%dÿc0/ÿc3%d%c ÿc9%dÿc0/ÿc9%d%c ÿc8%dÿc0/ÿc8%d%c",
+			L"ÿc4Elemental Absorption: ÿc1%dÿc0/ÿc1%d%c ÿc3%dÿc0/ÿc3%d%c ÿc9%dÿc0/ÿc9%d%c ÿc8%dÿc0/ÿc8%d%c",
 			fAbsorb,
 			fAbsorbPct,
 			'%',
@@ -526,24 +660,20 @@ void StatsDisplay::OnDraw()
 			mAbsorbPct,
 			'%');
 
-		int dmgReduction = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DMGREDUCTION, 0));
-		int dmgReductionPct = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DMGREDUCTIONPCT, 0));
-		int magReduction = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICDMGREDUCTION, 0));
-		int magReductionPct = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICDMGREDUCTIONPCT, 0));
+		// Match the flat / percent order of the four elemental values.
+		Texthook::Draw(column1, (y += rowStep), None, 6, Gold,
+			L"Physical Absorption: %dÿc0/ÿc4%d%%",
+			static_cast<int>(D2COMMON_GetUnitStat(unit, 473, 0)),
+			static_cast<int>(D2COMMON_GetUnitStat(unit, 474, 0)));
+
+		Texthook::Draw(column1, (y += rowStep), None, 6, Gold,
+			L"Flat Physical Reduction:ÿc7 %d",
+			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DMGREDUCTION, 0)));
+		Texthook::Draw(column1, (y += rowStep), None, 6, Gold,
+			L"Flat Magic Reduction:ÿc8 %d",
+			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICDMGREDUCTION, 0)));
 		Texthook::Draw(column1,
-			(y += 16),
-			None,
-			6,
-			Tan,
-			L"ÿc4Damage Reduction: ÿc7%dÿc0/ÿc7%d%c ÿc8%dÿc0/ÿc8%d%c",
-			dmgReduction,
-			dmgReductionPct,
-			'%',
-			magReduction,
-			magReductionPct,
-			'%');
-		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -565,7 +695,7 @@ void StatsDisplay::OnDraw()
 		int mPierce = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_PASSIVEMAGICRESREDUC, 0));
 		int physPierce = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_PASSIVEPHYSRESREDUC, 0));
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -576,7 +706,7 @@ void StatsDisplay::OnDraw()
 			pMastery,
 			mMastery);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -587,7 +717,7 @@ void StatsDisplay::OnDraw()
 			pPierce,
 			mPierce);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -599,7 +729,7 @@ void StatsDisplay::OnDraw()
 		int  gearAR = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_ATTACKRATING, 0));
 
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -612,7 +742,7 @@ void StatsDisplay::OnDraw()
 		int dexDef = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DEXTERITY, 0)) / 4;
 
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -622,7 +752,7 @@ void StatsDisplay::OnDraw()
 			dexDef + gearDef);
 
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -635,7 +765,7 @@ void StatsDisplay::OnDraw()
 		y += 8;
 
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -651,7 +781,7 @@ void StatsDisplay::OnDraw()
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_FASTERBLOCK, 0))
 		);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -667,7 +797,7 @@ void StatsDisplay::OnDraw()
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_FASTERRUNWALK, 0))
 		);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -689,7 +819,7 @@ void StatsDisplay::OnDraw()
 			std::string rightSkillName = CritPreview::SkillName(skillId);
 
 			Texthook::Draw(column1,
-				(y += 16),
+				(y += rowStep),
 				None,
 				6,
 				Gold,
@@ -707,7 +837,7 @@ void StatsDisplay::OnDraw()
 			sprintf(szSkillText, "%.255s", sSkillText.c_str());
 
 			Texthook::Draw(column1,
-				(y += 16),
+				(y += rowStep),
 				None,
 				6,
 				Gold,
@@ -733,7 +863,7 @@ void StatsDisplay::OnDraw()
 		char bp_fcr_string[255] = "";
 		GetBreakpointString(unit, STAT_FASTERCAST, faster_cast_rate_frames[fcr_key], (char*)&bp_fcr_string);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -764,7 +894,7 @@ void StatsDisplay::OnDraw()
 		char bp_string[255] = "";
 		GetBreakpointString(unit, STAT_FASTERHITRECOVERY, faster_hit_recovery_frames[fhr_key], (char*)&bp_string);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -773,7 +903,7 @@ void StatsDisplay::OnDraw()
 
 
 		char ias_bp_string[255] = "IAS (Frames):ÿc0 ";
-		y += 16;
+		y += rowStep;
 		GetIASBreakpointString(unit, ias_bp_string, column1, &y);
 
 		y += 8;
@@ -781,34 +911,22 @@ void StatsDisplay::OnDraw()
 		int nOWFrameDamage = D2GAME_CalcOpenWoundsDamage(vLevelThreshold, player_level) + 40;
 		int nOWCharDPS = (nOWFrameDamage * 25) / 256;
 
-		int nCrushingBlowChance = D2COMMON_GetUnitStat(unit, STAT_CRUSHINGBLOW, 0) + GetMasteryStat(unit, STAT_CRUSHINGBLOW, SKILL_TWOHANDMASTERY);
+		int crushingBonus = GetMasteryStat(unit, STAT_CRUSHINGBLOW, SKILL_TWOHANDMASTERY);
 		if (pSkillsTxt && skillId == SKILL_SMITE)
 		{
-			nCrushingBlowChance += D2COMMON_10786_SKILLS_EvaluateSkillFormula(unit, pSkillsTxt->dwCalc3, skillId, skillLevel);
+			crushingBonus += D2COMMON_10786_SKILLS_EvaluateSkillFormula(unit, pSkillsTxt->dwCalc3, skillId, skillLevel);
 		}
 
 		int nCrushingBlowEfficiency = 100 + D2COMMON_GetUnitStat(unit, STAT_CRUSHINGBLOW_EFFICIENCY, 0) + GetMasteryStat(unit, STAT_CRUSHINGBLOW_EFFICIENCY, SKILL_TWOHANDMASTERY);
 		int nPierce = D2COMMON_GetUnitStat(unit, STAT_PIERCINGATTACK, 0) + D2COMMON_GetUnitStat(unit, STAT_PIERCE, 0); //+ GetMasteryStat(unit, STAT_PIERCE, SKILL_THROWINGMASTERY);
 
-		Texthook::Draw(column1,
-			(y += 16),
-			None,
-			6,
-			Gold,
-			L"Crushing Blow:ÿc0 %d / %d%%",
-			static_cast<int>(nCrushingBlowChance),
-			static_cast<int>(nCrushingBlowEfficiency));
-		Texthook::Draw(column2,
-			y,
-			None,
-			6,
-			Gold,
-			L"Open Wounds: ÿc0%d%%/+%d",
-			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_OPENWOUNDS, 0)),
+		DrawModifierPanels(unit, isMerc, sideX, top + attackHeight, panelStep,
+			crushingBonus, nCrushingBlowEfficiency,
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_DEEP_WOUNDS, 0)) + nOWCharDPS);
-		if (!side) drawCrit(column1, column2, y);
+
+		if (!enumerateAttacks) drawCrit(column1, column2, y);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -822,7 +940,7 @@ void StatsDisplay::OnDraw()
 			L"Mana Leech:ÿc3 %d",
 			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MANALEECH, 0)));
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -868,7 +986,7 @@ void StatsDisplay::OnDraw()
 		int addedPhys = static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_ADDSDAMAGE, 0));
 		y += 8;
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Gold,
@@ -883,7 +1001,7 @@ void StatsDisplay::OnDraw()
 			minMagic,
 			maxMagic);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Red,
@@ -899,7 +1017,7 @@ void StatsDisplay::OnDraw()
 			minCold,
 			maxCold);
 		Texthook::Draw(column1,
-			(y += 16),
+			(y += rowStep),
 			None,
 			6,
 			Yellow,
@@ -916,37 +1034,6 @@ void StatsDisplay::OnDraw()
 			static_cast<int>(maxPoison / 256.0 * poisonLength),
 			poisonLength / 25.0);
 
-		Texthook::Draw(column1,
-			(y += 16),
-			None,
-			6,
-			Gold,
-			L"Magic Find:ÿc3 %d",
-			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAGICFIND, 0))
-		);
-		Texthook::Draw(column2,
-			y,
-			None,
-			6,
-			Gold,
-			L"Gold Find:ÿc9 %d",
-			static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_GOLDFIND, 0)));
-
-		if (!isMerc)
-		{
-			Texthook::Draw(column1,
-				(y += 16),
-				None,
-				6,
-				Gold,
-				L"Stash Gold:ÿc9 %d",
-				static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_GOLDBANK, 0)));
-		}
-
-		//int cowKingKilled = D2COMMON_GetQuestFlag(D2CLIENT_GetQuestInfo(), 4, 10);
-		//Texthook::Draw(column2, y, None, 6, Gold,
-		//		L"Cow King:ÿc0 %s", cowKingKilled ? L"killed" : L"alive");
-
 		if (customStats.size() > 0)
 		{
 			y += 8;
@@ -957,7 +1044,7 @@ void StatsDisplay::OnDraw()
 				if (secondary > 0)
 				{
 					Texthook::Draw(column1,
-						(y += 16),
+						(y += rowStep),
 						None,
 						6,
 						Gold,
@@ -969,7 +1056,7 @@ void StatsDisplay::OnDraw()
 				else
 				{
 					Texthook::Draw(column1,
-						(y += 16),
+						(y += rowStep),
 						None,
 						6,
 						Gold,
@@ -1530,7 +1617,7 @@ void StatsDisplay::GetIASBreakpointString(UnitAny* pUnit,
 			}
 		}
 
-		int nMaxLength = GetXSize() / 4 - 8;
+		int nMaxLength = kStatsWidth / 4 - 8;
 		int nLastSlash = bpString.substr(0, nMaxLength).find_last_of('/');
 		if (bpString.length() > nMaxLength && nLastSlash != -1)
 		{

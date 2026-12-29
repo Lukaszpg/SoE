@@ -49,6 +49,7 @@ void ScreenInfo::LoadConfig()
 
 void ScreenInfo::OnGameJoin()
 {
+	g_monstersRemaining.active = 0;
 	BnetData* pInfo = (*p_D2LAUNCH_BnData);
 	UnitAny* unit = D2CLIENT_GetPlayerUnit();
 	/*if (unit) {
@@ -343,7 +344,8 @@ void ScreenInfo::OnAutomapDraw()
 		}
 	}
 
-	if (g_monstersRemaining.active)
+	const int mapStatus = g_monstersRemaining.active;
+	if (mapStatus)
 	{
 		char szMonsters[32];
 		int nCount = g_monstersRemaining.count;
@@ -361,6 +363,12 @@ void ScreenInfo::OnAutomapDraw()
 		}
 		Texthook::Draw(*p_D2CLIENT_ScreenSizeX - 10, y, Right, 0, Gold, "%s", szMonsters);
 		y += 16;
+		// ProjectDiablo 0.0.147 sends 3 once the last main map boss dies.
+		if (mapStatus == 3)
+		{
+			Texthook::Draw(*p_D2CLIENT_ScreenSizeX - 10, y, Right, 0, Gold, "%s", "Map boss killed");
+			y += 16;
+		}
 	}
 
 	if (pUnit->pPlayerData && pUnit->pPlayerData->nItemAllocation != 0)

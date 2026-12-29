@@ -2117,6 +2117,8 @@ __declspec(dllexport)void __stdcall BHOnProperties(wchar_t* wTxt)
 	}
 }
 
+static void BuildItemProperty(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam, bool groupedDamage);
+
 __declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuild(UnitAny* pItem, DamageStats* pDmgStats, int nStat, wchar_t* wOut) {
 	wchar_t newDesc[128];
 
@@ -2250,7 +2252,7 @@ __declspec(dllexport) BOOL __stdcall BHOnDamagePropertyBuild(UnitAny* pItem, Dam
 	if (newDesc[wcslen(newDesc) - 1] == L'\n')
 		newDesc[wcslen(newDesc) - 1] = L'\0';
 
-	BHOnPropertyBuild(newDesc, nStat, pItem, 0);
+	BuildItemProperty(newDesc, nStat, pItem, 0, true);
 	// Beside this add-on the function is almost 1:1 copy of Blizzard's one -->
 	wcscat_s(wOut, 1024, newDesc);
 	wcscat_s(wOut, 1024, L"\n");
@@ -2308,7 +2310,59 @@ static void AppendPropertyIndicators(wchar_t* out, TextColor color, int count)
 		wcscpy_s(out + length, capacity - length, suffix.c_str());
 }
 
+static bool HasMultiplierOutcome(const StatList* stats)
+{
+	bool corrupted = false, multiplier = false;
+	for (int i = 0; i < stats->wSetStatCount; ++i) {
+		const Stat& entry = stats->pSetStat[i];
+		if (entry.wSubIndex != 0) continue;
+		if (entry.wStatIndex == STAT_CORRUPTED) corrupted = entry.dwStatValue == 1;
+		if (entry.wStatIndex == 361) multiplier = entry.dwStatValue == 1001;
+	}
+	return corrupted && multiplier;
+}
+
+static bool IsMultiplierProperty(UnitAny* item, int stat, int layer, bool groupedDamage)
+{
+	// Use the same intrinsic magic list as the cube. The aggregate omits
+	// weapon ED and can include socket contents and conditional set bonuses.
+	const StatList* mods = nullptr;
+	const StatList* chains[] = {item->pStats->pNext, item->pStats->pSetList};
+	for (const StatList* list : chains) {
+		int remaining = 32;
+		for (; list && remaining > 0; list = list->pPrevLink, --remaining) {
+			// _2[0] is the state ID at +0x14.
+			if (list->dwFlags != 0x40 || list->_2[0] != 0) continue;
+			if (mods && mods != list) return false;
+			mods = list;
+		}
+	}
+	if (!mods || !mods->pStat || mods->wStatCount1 > mods->wnSize)
+		return false;
+
+	// ProjectDiablo owns both the ItemStatCost policy and the special
+	// handling of linked stats. Older DLLs cannot report eligibility.
+	using Query = int (__cdecl*)(const Stat*, int, int, int, int, int, int);
+	const auto module = GetModuleHandleA("ProjectDiablo.dll");
+	if (!module) return false;
+	static const auto query = reinterpret_cast<Query>(
+		GetProcAddress(module, "SoE_IsMultiplierProperty"));
+	if (!query) return false;
+
+	const auto* txt = D2COMMON_GetItemText(item->dwTxtFileNo);
+	if (!txt) return false;
+	int code = 0;
+	memcpy(&code, txt->szCode, sizeof(code));
+	return query(mods->pStat, mods->wStatCount1, item->pItemData->dwQuality,
+		code, stat, layer, groupedDamage) != 0;
+}
+
 __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam)
+{
+	BuildItemProperty(wOut, nStat, pItem, nStatParam, false);
+}
+
+static void BuildItemProperty(wchar_t* wOut, int nStat, UnitAny* pItem, int nStatParam, bool groupedDamage)
 {
 	if (!wOut || !pItem || pItem->dwType != UNIT_ITEM || !pItem->pStats || !pItem->pItemData)
 		return;
@@ -2321,8 +2375,11 @@ __declspec(dllexport) void __stdcall BHOnPropertyBuild(wchar_t* wOut, int nStat,
 	const int first = ItemGetCorruptor(pItem, STAT_CORRUPTED);
 	const int second = ItemGetCorruptor(pItem, SoECorruption::TwiceCorruptedStat);
 
+	const bool primary = first == -1
+		? HasMultiplierOutcome(pItem->pStats) && IsMultiplierProperty(pItem, nStat, nStatParam, groupedDamage)
+		: IsSoECorruptionStat(category, nStat, first, true);
 	const int corruptionCount =
-		(IsSoECorruptionStat(category, nStat, first, true) ? 1 : 0) +
+		(primary ? 1 : 0) +
 		(IsSoECorruptionStat(category, nStat, second, false) ? 1 : 0);
 
 	AppendPropertyIndicators(wOut, TextColor::Red, corruptionCount);
