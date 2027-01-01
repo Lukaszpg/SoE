@@ -19,6 +19,18 @@ using namespace Drawing;
 
 namespace
 {
+	constexpr int PlayerPhysicalResistCap(int bonus)
+	{
+		constexpr int base = 50;
+		constexpr int ceiling = 75;
+		return bonus >= ceiling - base ? ceiling : base + bonus;
+	}
+
+	static_assert(PlayerPhysicalResistCap(0) == 50, "Base physical resistance cap");
+	static_assert(PlayerPhysicalResistCap(24) == 74, "Maximum resistance bonus");
+	static_assert(PlayerPhysicalResistCap(25) == 75, "Physical resistance ceiling");
+	static_assert(PlayerPhysicalResistCap(26) == 75, "Excess bonus");
+
 	const int kStatsWidth = 300;
 	const int kStatsGap = 4;
 	const int kStatsTotalWidth = 2 * kStatsWidth + kStatsGap;
@@ -609,12 +621,12 @@ void StatsDisplay::OnDraw()
 			(100 - penalty - pLengthReduce)
 		);
 		// Physical and magic have no difficulty penalty. Keep overstack visible.
-		// Player caps follow ProjectDiablo's special area rules. Owned hirelings
+		// Only magic uses the area ceiling here. Owned hirelings
 		// use a fixed 90 ceiling in the monster branch.
 		const bool restricted = map_id == 157 || map_id == 159 || map_id == 166;
 		const int ceiling = restricted ? (difficulty == 0 ? 75 : 80) : MAX_PLAYER_RESISTANCE;
 		const int physMax = isMerc ? MAX_PLAYER_RESISTANCE :
-			min(ceiling, 75 + static_cast<int>(D2COMMON_GetUnitStat(unit, 472, 0)));
+			PlayerPhysicalResistCap(static_cast<int>(D2COMMON_GetUnitStat(unit, STAT_MAXPHYSRESIST, 0)));
 		const int magicMax = isMerc ? MAX_PLAYER_RESISTANCE :
 			min(ceiling, 75 + static_cast<int>(D2COMMON_GetUnitStat(unit, 38, 0)));
 		Texthook::Draw(column1, (y += rowStep), None, 6, Gold,
